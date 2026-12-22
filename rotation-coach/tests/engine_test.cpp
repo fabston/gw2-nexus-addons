@@ -45,6 +45,7 @@ int main(int argc, char** argv)
 			// dynamic mode: play 60 steps by always doing what it suggests; it must never run dry or get stuck on one skill
 			rc::Engine dyn;
 			dyn.DynamicWanted = true; dyn.PrefightOpener = true;
+			dyn.KeepAhead = 4; // as the addon runs it
 			dyn.SetRotation(&rot);
 			uint64_t now = 1000000;
 			dyn.SmartRestart(now, true);
@@ -845,6 +846,71 @@ int main(int argc, char** argv)
 		bool asked = false;
 		for (int w : now->With) { asked |= w == effulgent; }
 		CHECK(!asked);
+	}
+
+	// --- the kept queue: what is shown as next is what comes next
+	{
+		// Play 80 steps slower than the plan assumes (as a person does), always doing what is suggested. The real
+		// skills shown after the current one must then come up in exactly that order. Auto attacks in between are
+		// timing guesses and may come and go.
+		auto isFiller = [&](int aSkill)
+		{
+			bool filler = false;
+			for (const auto& state : rot.Dyn) { filler |= state.second.Filler == aSkill; }
+			return filler;
+		};
+		auto reshuffles = [&](int aKeep, float aPace)
+		{
+			rc::Engine q;
+			q.DynamicWanted = true;
+			q.KeepAhead     = aKeep;
+			q.SetRotation(&rot);
+			uint64_t n = 120000000;
+			q.SmartRestart(n, true);
+			int changed = 0;
+			for (int i = 0; i < 80; i++)
+			{
+				const rc::Step* head = q.StepAt(q.Position());
+				if (!head) { return 999; }
+				std::vector<int> shown;
+				for (size_t k = 1; k <= 3; k++)
+				{
+					const rc::Step* st = q.StepAt(q.Position() + k);
+					if (st && !isFiller(st->Skill)) { shown.push_back(st->Skill); }
+				}
+				float cast = rot.Skills[head->Skill].Cast;
+				n += (uint64_t)(q.Remaining(head->Skill, n) * 1000.0f);
+				n += (uint64_t)((cast > 0.3f ? cast : 0.3f) * aPace * 1000.0f);
+				q.Skip(n);
+				q.SettleSkips(n + 250);
+				std::vector<int> real;
+				for (size_t k = 0; k < 8; k++)
+				{
+					const rc::Step* st = q.StepAt(q.Position() + k);
+					if (st && !isFiller(st->Skill)) { real.push_back(st->Skill); }
+				}
+				bool same = real.size() >= shown.size();
+				for (size_t k = 0; same && k < shown.size(); k++) { same = real[k] == shown[k]; }
+				if (!same)
+				{
+					changed++;
+					if (getenv("RC_QUEUE_DEBUG"))
+					{
+						printf("       keep %d pace %.1f step %d shown:", aKeep, aPace, i);
+						for (int v : shown) { printf(" %s", rot.Skills[v].Key.c_str()); }
+						printf("  now:");
+						for (int v : real) { printf(" %s", rot.Skills[v].Key.c_str()); }
+						printf("\n");
+					}
+				}
+			}
+			return changed;
+		};
+		int loose = reshuffles(0, 1.6f), kept = reshuffles(4, 1.6f);
+		printf("     preview reordered over 80 slow steps: %d times without the kept queue, %d with\n", loose, kept);
+		CHECK(kept == 0);
+		CHECK(reshuffles(4, 1.0f) == 0);
+		CHECK(reshuffles(4, 2.5f) == 0);
 	}
 
 	// --- display names for sets

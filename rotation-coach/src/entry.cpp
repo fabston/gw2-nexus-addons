@@ -104,7 +104,7 @@ struct Settings_t
 	bool        LogBuffs         = false;
 	float       Scale            = 1.0f;
 	float       BackgroundAlpha  = 0.35f;
-	int         Upcoming         = 4;
+	int         Upcoming         = 3;
 	int         Lookahead        = 4;
 	float       ResetDelay       = 4.0f;
 	std::map<std::string, uint64_t> BuiltInHashes; // file -> fingerprint of the built-in version last written to disk
@@ -940,6 +940,7 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 		PendingKeySkill = -1;
 	}
 	Engine.Lookahead     = Settings.Lookahead;
+	Engine.KeepAhead     = std::max(4, Settings.Upcoming + 1); // every tile on screen keeps its place in the queue
 	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f; // until boons are seen; then UpdateBoonsLocked decides
 	Engine.SkipRecharging = Settings.SkipRecharging;
 	if (Engine.DynamicWanted != Settings.DynamicMode || Engine.PrefightOpener != Settings.PrefightOpener)
@@ -1732,6 +1733,16 @@ static void RenderOverlay()
 		for (int i = 1; i <= Settings.Upcoming; i++) { addColumn(pos + i, 1); }
 
 		float x = origin.x;
+		// The row reads like the guide's notation: NOW > next > next > next. On every step the queue slides one
+		// place to the left, so the tile that was next visibly becomes the one to press.
+		const float chevron = 15.0f * scale;
+		float       slide   = 0.0f;
+		if (Engine.LastAdvanceMs() && now >= Engine.LastAdvanceMs() && now - Engine.LastAdvanceMs() < 150)
+		{
+			float left = 1.0f - (float)(now - Engine.LastAdvanceMs()) / 150.0f;
+			slide = left * left * (small + gap + chevron);
+		}
+		bool  slid     = false;
 		float instRowY = origin.y + big + gap * 0.7f;
 		bool  anyWith  = false;
 		float labelRow = 0.0f; // height used by "swap to" labels under the icons
@@ -1755,9 +1766,24 @@ static void RenderOverlay()
 			const rc::Skill& skill = rot->Skills[col.Step->Skill];
 			IconStyle style;
 			style.Optional = col.Step->Optional;
-			style.Alpha    = col.Kind < 0 ? 0.30f : col.Kind == 0 ? 1.0f : 0.80f;
+			// each step further away is a little fainter
+			float ahead    = col.Kind == 1 ? std::max(0.45f, 0.95f - 0.13f * (float)(col.Pos - pos - 1)) : 1.0f;
+			style.Alpha    = col.Kind < 0 ? 0.30f : ahead;
 			style.Border   = col.Kind == 0 ? 3.0f * scale : 1.5f * scale;
-			if (col.Kind >= 0) { style.Cooldown = Engine.Remaining(col.Step->Skill, now); }
+			// Only the skill to press now shows a recharge countdown. A later tile is planned for when it is back,
+			// and a number on it reads as "this is wrong".
+			if (col.Kind == 0) { style.Cooldown = Engine.Remaining(col.Step->Skill, now); }
+
+			if (col.Kind >= 0 && !slid) { x += slide; slid = true; }
+			if (col.Kind == 1)
+			{
+				float cx = x + chevron * 0.5f - gap * 0.5f, cy = origin.y + big * 0.5f;
+				float w  = 3.5f * scale, h = 6.5f * scale;
+				ImVec2 points[3] = { ImVec2(cx - w, cy - h), ImVec2(cx + w, cy), ImVec2(cx - w, cy + h) };
+				dl->AddPolyline(points, 3, IM_COL32(0, 0, 0, (int)(170 * ahead)), false, 4.5f * scale);
+				dl->AddPolyline(points, 3, IM_COL32(255, 255, 255, (int)(210 * ahead)), false, 2.0f * scale);
+				x += chevron;
+			}
 			if (col.Kind < 0 && !owed.empty()) { style.Alpha = 0.60f; style.Done = true; } // cast, with instants still to press
 
 			if (col.Kind == 0)
@@ -1819,7 +1845,7 @@ static void RenderOverlay()
 					wstyle.Alpha  = style.Alpha;
 					wstyle.Border = 1.5f * scale;
 					wstyle.Done   = Engine.IsWithDone(col.Pos, w);
-					if (col.Kind >= 0) { wstyle.Cooldown = Engine.Remaining(col.Step->With[w], now); }
+					if (col.Kind == 0) { wstyle.Cooldown = Engine.Remaining(col.Step->With[w], now); }
 					if (isOwed(col, w))
 					{
 						wstyle.Alpha  = 1.0f;
@@ -1852,7 +1878,7 @@ static void RenderOverlay()
 			x += col.Width + gap;
 		}
 
-		float width  = std::max(x - gap - origin.x, big);
+		float width  = std::max(x - slide - gap - origin.x, big); // the slide does not resize the window
 		float below  = std::max(anyWith ? inst : 0.0f, labelRow);
 		float height = big + (below > 0.0f ? gap * 0.7f + below : 0.0f);
 		ImGui::Dummy(ImVec2(width, height));
@@ -2861,7 +2887,8 @@ static void OptionsLook(bool& aChanged)
 {
 	ImGui::PushItemWidth(220.0f);
 	aChanged |= ImGui::SliderFloat("Size", &Settings.Scale, 0.5f, 3.0f, "%.2f");
-	aChanged |= ImGui::SliderInt("Upcoming skills shown", &Settings.Upcoming, 0, 10);
+	aChanged |= ImGui::SliderInt("Steps shown ahead", &Settings.Upcoming, 0, 10);
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("The tiles after the one to press now. In dynamic mode they keep their order:\nwhat is shown as next is what comes next, unless that skill can no longer be used."); }
 	aChanged |= ImGui::SliderFloat("Background darkness", &Settings.BackgroundAlpha, 0.0f, 1.0f, "%.2f");
 	ImGui::PopItemWidth();
 	ImGui::Spacing();

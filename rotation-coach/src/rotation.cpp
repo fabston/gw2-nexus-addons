@@ -560,8 +560,23 @@ namespace rc
 
 	// Predicts the next steps: in the current stance take the first priority that is ready, pretend it was cast,
 	// move time on by its cast time, and repeat. Plan[0] is what to press now.
-	void Engine::Replan(uint64_t aNowMs)
+	void Engine::Replan(uint64_t aNowMs, size_t aKeepFrom)
 	{
+		// The queue the player is following: what was already shown as coming next stays in that order for as long
+		// as each of those skills can still be done when its turn comes. Without this, every skill that comes back
+		// a moment early reshuffles the preview. Auto attacks are never kept: a real skill always replaces them.
+		std::vector<int> keep;
+		if (KeepAhead > 0 && Rot && aKeepFrom != (size_t)-1)
+		{
+			for (size_t i = aKeepFrom; i < Plan.size() && i < aKeepFrom + (size_t)KeepAhead; i++)
+			{
+				bool filler = false;
+				for (const auto& state : Rot->Dyn) { filler |= state.second.Filler == Plan[i].Skill; }
+				if (!filler) { keep.push_back(Plan[i].Skill); }
+			}
+		}
+		size_t kept = 0;
+
 		PlanAt = aNowMs;
 		Plan.clear();
 		if (!Rot || !Rot->HasDynamic()) { return; }
@@ -607,6 +622,7 @@ namespace rc
 			float           pickWait = 0.0f;
 			const DynEntry* soonest  = nullptr;
 			float           wait     = 1e9f;
+			bool            bridge   = false; // auto attack until the next kept skill is back
 
 			if (stance.Ordered)
 			{
@@ -627,7 +643,21 @@ namespace rc
 				{
 					if (entry.Chain && allowed(entry)) { pick = &entry; break; }
 				}
-				for (size_t k = 0; !pick && k < stance.Priority.size(); k++)
+				// next in the kept queue, if it can still be done now; one that cannot is dropped from the queue
+				while (!pick && kept < keep.size())
+				{
+					for (const DynEntry& entry : stance.Priority)
+					{
+						if (entry.Skill != keep[kept] || !allowed(entry)) { continue; }
+						float left = RemainingAt(entry.Skill, t, last, visit, &history);
+						if (left <= 1.0f) { pick = &entry; pickWait = left; }
+						else if (left <= 3.0f && stance.Filler >= 0) { bridge = true; } // back in a moment: nothing jumps ahead of it
+						break;
+					}
+					if (pick || bridge) { break; }
+					kept++;
+				}
+				for (size_t k = 0; !pick && !bridge && k < stance.Priority.size(); k++)
 				{
 					const DynEntry& entry = stance.Priority[k];
 					if (!allowed(entry)) { continue; }
@@ -650,6 +680,12 @@ namespace rc
 				}
 				t += (uint64_t)(pickWait * 1000.0f);
 				fillers = 0;
+			}
+			else if (bridge)
+			{
+				skill = stance.Filler;
+				fillers++;
+				if (fillers > 12) { break; }
 			}
 			else if (!soonest && stance.Filler < 0) { break; } // nothing left to do in this stance, and nothing to fill with
 			else if (stance.Filler >= 0 && (fillers < 3 || !soonest))
@@ -710,6 +746,7 @@ namespace rc
 				if (Rot->Skills[instant].Charges > 1) { history[instant].push_back(t); }
 			}
 			Plan.push_back(step);
+			if (kept < keep.size() && keep[kept] == skill) { kept++; }
 
 			last[skill] = t;
 			if (Rot->Skills[skill].Charges > 1) { history[skill].push_back(t); }
@@ -749,7 +786,13 @@ namespace rc
 			PrevStep = aDone;
 			DynTransition(aDone.Skill, aDone.To, D, aNowMs);
 			if (IsWeaponSet(D.Weapon)) { CurWeapon = D.Weapon; }
-			Replan(aNowMs);
+			// what was shown after the step just done becomes the new queue
+			size_t from = (size_t)-1;
+			for (size_t i = 0; i < Plan.size() && from == (size_t)-1; i++)
+			{
+				if (Plan[i].Skill == aDone.Skill) { from = i + 1; }
+			}
+			Replan(aNowMs, from);
 		}
 		else
 		{
@@ -803,7 +846,7 @@ namespace rc
 		ExpirePresses(aNowMs);
 		if (IsDynamic())
 		{
-			if (aNowMs < PlanAt || aNowMs - PlanAt >= 200) { Replan(aNowMs); } // skills come off cooldown as time passes
+			if (aNowMs < PlanAt || aNowMs - PlanAt >= 200) { Replan(aNowMs, 0); } // skills come off cooldown as time passes
 			return false;
 		}
 		bool moved = false;
@@ -1107,7 +1150,7 @@ namespace rc
 		}
 		if (skills.empty())
 		{
-			if (keyCounted && IsDynamic()) { Replan(aNowMs); } // its recharge just started
+			if (keyCounted && IsDynamic()) { Replan(aNowMs, 0); } // its recharge just started
 			return keyCounted ? Match::Duplicate : Match::None;
 		}
 
@@ -1188,7 +1231,7 @@ namespace rc
 				}
 			}
 			if (IsWeaponSet(D.Weapon)) { CurWeapon = D.Weapon; }
-			Replan(aNowMs);
+			Replan(aNowMs, 0); // what was cast instead drops out of the queue by itself: it is recharging now
 			// a real skill of this stance, just not the one suggested: that is still progress, not a miss
 			auto stance = Rot->Dyn.find(D.State);
 			for (int skill : fresh)

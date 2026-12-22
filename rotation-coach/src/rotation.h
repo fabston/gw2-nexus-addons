@@ -255,6 +255,7 @@ namespace rc
 		bool  PrefightOpener = false; // start in the rotation's pre-fight stance (enter the Forge before the pull)
 		bool  SkipRecharging = true; // also move past required steps whose skill is estimated to be recharging
 		bool  DynamicWanted  = false; // use the rotation's priorities when it has them (the addon turns this on)
+		int   KeepAhead      = 0;     // dynamic mode: how many predicted steps (the current one included) stay as shown while they can still be done
 
 		// Dynamic mode is on: the steps come from the priorities and what is ready, not from the fixed list.
 		bool IsDynamic() const { return DynamicWanted && Rot && Rot->HasDynamic(); }
@@ -268,7 +269,7 @@ namespace rc
 		float RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast, int aVisitGroups = -1,
 						  const std::vector<std::vector<uint64_t>>* aHistory = nullptr) const;
 		float BaseCooldown(int aSkill) const; // the file's recharge, or the dynamic-only one while dynamic mode is on
-		void  Replan(uint64_t aNowMs);
+		void  Replan(uint64_t aNowMs, size_t aKeepFrom = (size_t)-1);
 		void  DynTransition(int aSkill, const std::string& aTo, DynCtx& aCtx, uint64_t aTimeMs) const;
 		void  DynStartOver(uint64_t aNowMs);
 		void  NotePassedOver(int aSkill);
