@@ -112,6 +112,7 @@ struct Settings_t
 	std::map<std::string, std::map<std::string, std::string>> SlotOverride; // rotation file -> skill key -> bar slot
 	std::map<std::string, std::map<std::string, std::vector<uint32_t>>> LearnedIds; // rotation file -> skill key -> extra event IDs
 	bool        AutoSlots        = true;  // work out which utility slot a skill is in from the keys actually pressed
+	std::map<std::string, std::map<std::string, float>> LearnedCd; // rotation file -> skill key -> learned recharge (s)
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
 };
@@ -370,6 +371,14 @@ static void LoadSettings()
 				}
 			}
 			Settings.AutoSlots = j.value("auto_slots", Settings.AutoSlots);
+			if (j.contains("learned_cd") && j["learned_cd"].is_object())
+			{
+				for (auto file = j["learned_cd"].begin(); file != j["learned_cd"].end(); ++file)
+				{
+					if (!file.value().is_object()) { continue; }
+					for (auto skill = file.value().begin(); skill != file.value().end(); ++skill) { Settings.LearnedCd[file.key()][skill.key()] = skill.value().get<float>(); }
+				}
+			}
 			if (j.contains("learned_ids") && j["learned_ids"].is_object())
 			{
 				for (auto file = j["learned_ids"].begin(); file != j["learned_ids"].end(); ++file)
@@ -469,6 +478,11 @@ static void SaveSettings()
 			for (const auto& skill : file.second) { j["slot_override"][file.first][skill.first] = skill.second; }
 		}
 		j["auto_slots"] = Settings.AutoSlots;
+		j["learned_cd"] = json::object();
+		for (const auto& file : Settings.LearnedCd)
+		{
+			for (const auto& skill : file.second) { j["learned_cd"][file.first][skill.first] = skill.second; }
+		}
 		j["learned_ids"] = json::object();
 		for (const auto& file : Settings.LearnedIds)
 		{
@@ -838,6 +852,20 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 	{
 		ActiveRotation = pick;
 		Engine.SetRotation(pick >= 0 ? &Rotations[pick] : nullptr);
+		// start from the recharge times learned in earlier sessions instead of relearning them
+		if (pick >= 0)
+		{
+			auto saved = Settings.LearnedCd.find(Rotations[pick].File);
+			for (size_t i = 0; saved != Settings.LearnedCd.end() && i < Rotations[pick].Skills.size(); i++)
+			{
+				auto value = saved->second.find(Rotations[pick].Skills[i].Key);
+				float base = Rotations[pick].Skills[i].Cooldown;
+				if (value != saved->second.end() && base > 0.0f && value->second >= base * 0.5f && value->second <= base * 1.05f)
+				{
+					Engine.SetLearnedCooldown((int)i, value->second);
+				}
+			}
+		}
 		Recharging.clear();
 		PendingKeySkill = -1;
 	}
@@ -1508,6 +1536,10 @@ static void RenderOverlay()
 				float   wx       = x + col.Width;
 				for (size_t w = 0; w < col.Step->With.size(); w++)
 				{
+					// an instant that is still recharging is not something to press: leave it out of the row
+					bool done = Engine.IsWithDone(col.Pos, w);
+					if (!done && Engine.Remaining(col.Step->With[w], now) > 1.0f) { continue; }
+					if (col.Kind < 0 && !done && !isOwed(col, w)) { continue; }
 					float midY = origin.y + big * 0.5f;
 					OutlinedText(dl, plusSize, ImVec2(wx + gap * 0.35f, midY - plusDim.y * 0.5f), IM_COL32(255, 255, 255, (int)(220 * style.Alpha)), "+", style.Alpha);
 					wx += plusDim.x + gap * 0.7f;
@@ -1540,6 +1572,7 @@ static void RenderOverlay()
 					wstyle.Border = 1.5f * scale;
 					wstyle.Done   = Engine.IsWithDone(col.Pos, w);
 					if (col.Kind >= 0) { wstyle.Cooldown = Engine.Remaining(col.Step->With[w], now); }
+					if (!wstyle.Done && wstyle.Cooldown > 1.0f) { wstyle.Alpha *= 0.35f; } // recharging: clearly not for now
 					if (isOwed(col, w)) { wstyle.Alpha = 1.0f; wstyle.Border = 3.0f * scale; }
 					DrawSkill(dl, rot->Skills[col.Step->With[w]], ImVec2(wx, instRowY), instSize, wstyle);
 					wx += instSize + gap * 0.5f;
@@ -1590,6 +1623,7 @@ static void RenderOverlay()
 			std::string extra;
 			for (size_t w = 0; w < current->With.size(); w++)
 			{
+				if (Engine.Remaining(current->With[w], now) > 1.0f) { continue; } // recharging
 				const rc::Skill& ws   = rot->Skills[current->With[w]];
 				const char*      wkey = KeyLabelForSlot(ws.Slot);
 				extra += std::string(extra.empty() ? "+ " : " + ") + (wkey[0] ? std::string("[") + wkey + "] " : "") + ws.Name;
@@ -1717,6 +1751,20 @@ static void RenderLogWindow()
 		ImGui::EndChild();
 	}
 	ImGui::End();
+}
+
+// Caller must hold Mutex. Copies the recharge times the engine has learned into the settings so they survive a restart.
+static void SaveLearnedCooldownsLocked()
+{
+	const rc::Rotation* rot = Engine.GetRotation();
+	if (!rot) { return; }
+	for (size_t i = 0; i < rot->Skills.size(); i++)
+	{
+		float learned = Engine.LearnedCooldown((int)i);
+		if (learned <= 0.0f) { continue; }
+		float& saved = Settings.LearnedCd[rot->File][rot->Skills[i].Key];
+		if (fabsf(saved - learned) > 0.05f) { saved = learned; MarkDirty(); }
+	}
 }
 
 static void PlayCue(snd::ECue aCue)
@@ -2056,7 +2104,7 @@ static void AddonRender()
 		// fight over: write the report, then line up the best first step for the next one
 		if (!InCombat && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f))
 		{
-			if (Engine.Stats().Steps > 0) { BuildReportLocked(Engine.TakeStats()); }
+			if (Engine.Stats().Steps > 0) { BuildReportLocked(Engine.TakeStats()); SaveLearnedCooldownsLocked(); }
 			if (Engine.Started()) { Engine.SmartRestart(now, true); } // fight over: back to the first step
 		}
 		if (InCombat && ReportAutoOpened) { ReportOpen = false; ReportAutoOpened = false; }
@@ -2399,14 +2447,16 @@ static void OptionsAdvanced(bool& aChanged)
 	{
 		if (ImGui::TreeNode("Cooldown estimates"))
 		{
-			ImGui::TextDisabled("Learned from the time between your own casts, where two were about one recharge apart.");
+			ImGui::TextDisabled("Learned from the time between your own casts, and kept between sessions.");
+			ImGui::TextDisabled("'confirmed' = the game reports this skill after its key, so a press that does nothing is not counted.");
 			for (size_t i = 0; i < rot->Skills.size(); i++)
 			{
 				const rc::Skill& skill = rot->Skills[i];
 				if (skill.Cooldown <= 0.0f) { continue; }
 				float using_ = Engine.EffectiveCooldown((int)i);
 				bool  learned = fabsf(using_ - skill.Cooldown * Engine.CooldownScale) > 0.01f;
-				ImGui::Text("%-22s base %4.0fs   using %5.1fs  %s", skill.Name.c_str(), skill.Cooldown, using_, learned ? "(learned)" : "(assumed)");
+				ImGui::Text("%-22s base %4.0fs   using %5.1fs  %s%s", skill.Name.c_str(), skill.Cooldown, using_, learned ? "(learned)" : "(assumed)",
+							Engine.IsEventConfirmed((int)i) ? "  confirmed" : "");
 			}
 			ImGui::TreePop();
 		}
@@ -2524,6 +2574,10 @@ static void AddonUnload()
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_HEALTH, OnRtHealth);
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
 
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		SaveLearnedCooldownsLocked();
+	}
 	SaveSettings();
 	snd::Stop();
 

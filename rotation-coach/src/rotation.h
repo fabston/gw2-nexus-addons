@@ -130,6 +130,12 @@ namespace rc
 		const std::string& CurrentWeapon() const { return CurWeapon; }
 		// Recharge used for the estimate: learned from the player's own casts once seen, else base x CooldownScale.
 		float EffectiveCooldown(int aSkill) const;
+		// The learned recharge alone (0 = nothing learned yet), so it can be saved and restored between sessions.
+		float LearnedCooldown(int aSkill) const { return (aSkill >= 0 && (size_t)aSkill < LearnedCd.size()) ? LearnedCd[aSkill] : 0.0f; }
+		void  SetLearnedCooldown(int aSkill, float aSeconds) { if (aSkill >= 0 && (size_t)aSkill < LearnedCd.size()) { LearnedCd[aSkill] = aSeconds; } }
+		// True once the game has been seen to report this skill right after its key was pressed; from then on a
+		// press alone no longer counts as a cast.
+		bool  IsEventConfirmed(int aSkill) const { return aSkill >= 0 && (size_t)aSkill < EventConfirmed.size() && EventConfirmed[aSkill]; }
 
 		const FightStats& Stats() const { return St; }
 		FightStats        TakeStats();                 // returns the stats and starts a fresh fight
@@ -174,7 +180,8 @@ namespace rc
 	private:
 		void  AdvanceTo(size_t aNewPos, uint64_t aNowMs, bool aCount = true);
 		void  RecordAdvance(size_t aOldPos, size_t aMatchedPos, uint64_t aNowMs);
-		void  NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs);
+		void  NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed = false);
+		void  ExpirePresses(uint64_t aNowMs);
 		void  NoteWeapon(const Step& aDone);
 		bool  IsWeaponSet(const std::string& aSet) const;
 		bool  IsSwap(int aSkill) const;
@@ -190,6 +197,14 @@ namespace rc
 		std::vector<uint64_t>                          LastCast;     // per skill: start of the most recent cast
 		std::string                                    CurWeapon;    // weapon set believed to be in hand, "" = unknown
 		std::vector<float>                             LearnedCd;    // per skill: recharge seen between the player's casts
+		// Skills with a key of their own (virtues, utilities, elite): telling real casts from presses that did nothing
+		// and from passive effects that carry the skill's name.
+		std::vector<bool>                              OwnKey;         // has a key no other key-detected skill shares
+		std::vector<bool>                              KeySeen;        // its key has been pressed this session
+		std::vector<uint64_t>                          LastKey;        // when
+		std::vector<bool>                              EventConfirmed; // the game reports it after a press
+		std::vector<uint64_t>                          PendingPress;   // a press still waiting for that report
+		std::vector<int>                               KeyMisses;      // presses in a row that got no report
 		std::vector<int>                               Unseen;       // per skill: times asked for and not done since last cast
 		FightStats                                     St;
 		Mistake                                        Mis;

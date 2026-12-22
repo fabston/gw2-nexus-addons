@@ -183,6 +183,23 @@ namespace rc
 		LastCast.assign(count, 0);
 		LearnedCd.assign(count, 0.0f);
 		Unseen.assign(count, 0);
+		OwnKey.assign(count, false);
+		KeySeen.assign(count, false);
+		LastKey.assign(count, 0);
+		EventConfirmed.assign(count, false);
+		PendingPress.assign(count, 0);
+		KeyMisses.assign(count, 0);
+		for (size_t i = 0; i < count; i++)
+		{
+			const Skill& skill = Rot->Skills[i];
+			if (skill.Slot.empty() || skill.DetectMode == Detect::Combat) { continue; }
+			bool shared = false;
+			for (size_t k = 0; k < count; k++)
+			{
+				shared |= k != i && Rot->Skills[k].Slot == skill.Slot && Rot->Skills[k].DetectMode != Detect::Combat;
+			}
+			OwnKey[i] = !shared;
+		}
 		St  = FightStats{};
 		Mis = Mistake{};
 		CurWeapon.clear();
@@ -230,7 +247,7 @@ namespace rc
 
 	// Remembers when a skill was cast, for the cooldown estimate. Repeat events of one cast (extra hits,
 	// symbol ticks) arrive within the skill's dedupe window of each other and do not count as new casts.
-	void Engine::NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs)
+	void Engine::NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed)
 	{
 		for (int skill : aSkills)
 		{
@@ -243,7 +260,8 @@ namespace rc
 				{
 					float gap     = (float)(aNowMs - LastCast[skill]) / 1000.0f;
 					float current = LearnedCd[skill] > 0.0f ? LearnedCd[skill] : base;
-					if (gap >= base * 0.6f && gap <= base * 1.05f && gap <= current * 1.15f)
+					// a cast the game confirmed may correct the estimate further down than a key press may
+					if (gap >= base * (aConfirmed ? 0.5f : 0.6f) && gap <= base * 1.05f && gap <= current * 1.15f)
 					{
 						LearnedCd[skill] = (LearnedCd[skill] <= 0.0f || gap < current) ? gap : current * 0.7f + gap * 0.3f;
 					}
@@ -271,8 +289,34 @@ namespace rc
 		else if (IsWeaponSet(Rot->Skills[aDone.Skill].Set)) { CurWeapon = Rot->Skills[aDone.Skill].Set; }
 	}
 
+	// A press of an event-confirmed skill that the game never reported did not fire.
+	void Engine::ExpirePresses(uint64_t aNowMs)
+	{
+		for (size_t s = 0; s < PendingPress.size(); s++)
+		{
+			if (!PendingPress[s] || aNowMs - PendingPress[s] < 2500) { continue; }
+			uint64_t pressed = PendingPress[s];
+			PendingPress[s] = 0;
+			if (++KeyMisses[s] >= 3)
+			{
+				// three in a row: the reports have stopped coming (different game mode?), trust the key again
+				EventConfirmed[s] = false;
+				KeyMisses[s] = 0;
+				continue;
+			}
+			// It was pressed because it looked ready and was not: the recharge is longer than estimated.
+			float base = Rot->Skills[s].Cooldown;
+			if (base > 0.0f && LastCast[s] && pressed > LastCast[s])
+			{
+				float elapsed = (float)(pressed - LastCast[s]) / 1000.0f;
+				if (elapsed < base) { LearnedCd[s] = std::min(base, std::max(EffectiveCooldown((int)s) * 1.1f, elapsed + 1.0f)); }
+			}
+		}
+	}
+
 	bool Engine::SettleSkips(uint64_t aNowMs)
 	{
+		ExpirePresses(aNowMs);
 		bool moved = false;
 		for (int i = 0; i < 8; i++)
 		{
@@ -466,7 +510,7 @@ namespace rc
 				if (LastAccept[skill] && aNowMs - LastAccept[skill] < Rot->Skills[skill].DedupeMs) { return Match::Duplicate; }
 				WithDone[p] |= (1u << w);
 				LastAccept[skill] = aNowMs;
-				if (aKeyOnly) { NoteCast({ skill }, aNowMs); }
+				if (aKeyOnly && !EventConfirmed[skill]) { NoteCast({ skill }, aNowMs); }
 				return Match::Instant;
 			}
 		}
@@ -478,7 +522,22 @@ namespace rc
 		if (!Rot) { return Match::None; }
 		auto it = IdToSkills.find(aSkillId);
 		if (it == IdToSkills.end()) { return Match::None; }
-		const std::vector<int>& skills = it->second;
+		// For a skill with a key of its own, an event only means "cast" if that key was just pressed. Without the
+		// press it is a passive effect or a lingering tick that happens to carry the skill's name.
+		std::vector<int> skills;
+		for (int skill : it->second)
+		{
+			bool needsKey = aSkillId != ID_WEAPON_SWAP && OwnKey[skill] && KeySeen[skill];
+			if (needsKey && aNowMs - LastKey[skill] > 2500) { continue; }
+			if (needsKey)
+			{
+				EventConfirmed[skill] = true;
+				KeyMisses[skill]      = 0;
+				PendingPress[skill]   = 0;
+			}
+			skills.push_back(skill);
+		}
+		if (skills.empty()) { return Match::None; }
 
 		// An unexpected weapon swap still changes which weapon is in hand.
 		if (aSkillId == ID_WEAPON_SWAP && Rot->Weapons.size() == 2 && !CurWeapon.empty())
@@ -487,7 +546,7 @@ namespace rc
 			for (int skill : skills) { justCounted |= LastAccept[skill] && aNowMs - LastAccept[skill] < Rot->Skills[skill].DedupeMs; }
 			if (!justCounted) { CurWeapon = CurWeapon == Rot->Weapons[0] ? Rot->Weapons[1] : Rot->Weapons[0]; }
 		}
-		NoteCast(skills, aNowMs);
+		NoteCast(skills, aNowMs, true);
 
 		for (int offset = 0; offset <= Lookahead; offset++)
 		{
@@ -514,6 +573,25 @@ namespace rc
 	{
 		if (!Rot || aSlot.empty()) { return Match::None; }
 
+		// A skill with a key of its own (virtues, utilities, the elite) starts recharging when that key is pressed,
+		// whether or not the rotation is asking for it right now. Pressing it while it recharges does nothing in
+		// game, so that must not restart the estimate.
+		{
+			int only = -1, count = 0;
+			for (size_t i = 0; i < Rot->Skills.size(); i++)
+			{
+				if (Rot->Skills[i].Slot == aSlot && Rot->Skills[i].DetectMode != Detect::Combat) { only = (int)i; count++; }
+			}
+			if (count == 1)
+			{
+				KeySeen[only] = true;
+				LastKey[only] = aNowMs;
+				bool looksReady = Remaining(only, aNowMs) <= 0.5f;
+				if (EventConfirmed[only]) { if (looksReady && !PendingPress[only]) { PendingPress[only] = aNowMs; } } // the game's report will count it
+				else if (looksReady)      { NoteCast({ only }, aNowMs); }
+			}
+		}
+
 		// A key press is weaker evidence than a combat event (the skill may be on cooldown), so it may
 		// only complete the current step, or the first required step after a run of optional ones.
 		for (size_t p = Pos; p <= Pos + (size_t)Lookahead; p++)
@@ -525,7 +603,7 @@ namespace rc
 			{
 				if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
 				LastAccept[step->Skill] = aNowMs;
-				NoteCast({ step->Skill }, aNowMs);
+				if (!EventConfirmed[step->Skill]) { NoteCast({ step->Skill }, aNowMs); }
 				Step done = *step;
 				RecordAdvance(Pos, p, aNowMs);
 				AdvanceTo(p + 1, aNowMs);

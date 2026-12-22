@@ -43,6 +43,9 @@ It only displays information. It never presses keys or sends input to the game.
 - **Practice mode** adds a streak counter with your best, and calls out each skipped step.
 - **Sounds and screen flash:** beeps for low health, a chime when the elite is ready again, red screen edges while low.
 - **Cooldowns learn from you:** when two of your casts are about one recharge apart, that gap replaces the assumed recharge.
+  Learned times are kept between sessions. Once the game is seen to report a skill right after its key, only key plus report
+  counts as a cast, so a press that did nothing (stunned, out of range) no longer starts a false cooldown. The game never
+  reports cooldowns themselves, so these stay estimates.
 - **Skill IDs learn from you:** if a cast with an unknown ID starts right after you press the expected skill's key twice,
   the Advanced tab offers to add it to the rotation file. Check the name first; it is a guess from timing.
 - Nexus keybinds (unbound by default): toggle overlay, lock, restart rotation, skip step, step back.

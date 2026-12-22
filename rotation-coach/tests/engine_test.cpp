@@ -316,6 +316,58 @@ int main(int argc, char** argv)
 		CHECK(Current(w).Key == "gs4");
 	}
 
+	// --- F skills and utilities recharge from their key press even when the rotation is not asking for them
+	{
+		rc::Engine g;
+		g.SetRotation(&rot);
+		int f1 = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "f1") { f1 = (int)i; } }
+		uint64_t n = 9000000;
+		CHECK(g.Remaining(f1, n) == 0.0f);
+		g.OnKey("f1", n);                                           // pressed at Greatsword 4, nowhere near its step
+		CHECK(g.Remaining(f1, n + 1000) > 14.0f);                   // 20s base, 16s assumed
+		g.OnKey("f1", n + 5000);                                    // mashing it while it recharges changes nothing
+		CHECK(g.Remaining(f1, n + 6000) > 9.0f && g.Remaining(f1, n + 6000) < 11.0f);
+		CHECK(g.Remaining(f1, n + 17000) == 0.0f);
+	}
+
+	// --- once the game is seen to report a skill after its key, only key + report counts as a cast
+	{
+		rc::Engine h;
+		h.SetRotation(&rot);
+		int f1 = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "f1") { f1 = (int)i; } }
+		uint64_t n = 11000000;
+
+		h.OnKey("f1", n);                                           // first press: nothing known yet, the key counts
+		CHECK(h.Remaining(f1, n + 100) > 15.0f);
+		CHECK(!h.IsEventConfirmed(f1));
+		h.OnCombat(78837, n + 200);                                 // ... and the game reports Radiant Justice
+		CHECK(h.IsEventConfirmed(f1));
+
+		n += 30000;                                                 // ready again
+		h.OnCombat(78837, n);                                       // a passive effect with the same name, no key press
+		CHECK(h.Remaining(f1, n + 100) == 0.0f);                    // ... is not a cast
+
+		h.OnKey("f1", n += 1000);                                   // pressed while stunned: no report follows
+		CHECK(h.Remaining(f1, n + 100) == 0.0f);                    // ... so it is still ready
+		h.SettleSkips(n += 3000);                                   // the press expires unanswered
+
+		h.OnKey("f1", n += 1000);                                   // pressed for real
+		h.OnCombat(78837, n + 150);
+		CHECK(h.Remaining(f1, n + 1000) > 14.0f);
+
+		// the reports stop coming (three presses in a row unanswered): fall back to trusting the key
+		for (int i = 0; i < 3; i++) { h.OnKey("f1", n += 30000); h.SettleSkips(n += 3000); }
+		CHECK(!h.IsEventConfirmed(f1));
+		h.OnKey("f1", n += 30000);
+		CHECK(h.Remaining(f1, n + 100) > 10.0f);
+
+		// learned recharge can be saved and restored
+		h.SetLearnedCooldown(f1, 17.5f);
+		CHECK(h.LearnedCooldown(f1) == 17.5f && h.EffectiveCooldown(f1) == 17.5f);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");
