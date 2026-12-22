@@ -2,7 +2,8 @@
 
 An overlay that shows which skill to press next and follows along as you cast.
 Ships with four GuildJen fractal builds, shown with a `[Fractals]` label: Power Luminary DPS, Heal DPS Luminary Support,
-Power Dragonhunter DPS and Power Spellbreaker DPS. Only the Power Luminary one was written and reviewed by hand; the other
+Power Dragonhunter DPS and Power Spellbreaker DPS. It also ships Snow Crows' benchmark Power Luminary with spear and
+greatsword, labelled `[Benchmark]`; pick it in the General tab if you play that weapon set. Only the Power Luminary one was written and reviewed by hand; the other
 three were generated from the guide text and need checking in game.
 
 It only displays information. It never presses keys or sends input to the game.

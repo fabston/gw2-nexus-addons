@@ -467,9 +467,10 @@ int main(int argc, char** argv)
 		CHECK(d.DynamicState() == "forge");
 		CHECK(planned(d, 6) == "forge3 forge4a forge4b forge2a forge2b exit");
 
-		// Forge skills out of order: the plan drops what was used and keeps the rest.
-		CHECK(d.OnCombat(77339, n += 800) == rc::Match::Advanced);   // Dazzling Hammer first
-		CHECK(planned(d, 5) == "forge3 forge4a forge4b forge2b exit");
+		// Forge skills out of order: Dazzling Hammer first. Its second half must come next, before anything else
+		// (pressing another Forge weapon would lose it); then the rest.
+		CHECK(d.OnCombat(77339, n += 800) == rc::Match::Advanced);
+		CHECK(planned(d, 5) == "forge2b forge3 forge4a forge4b exit");
 		CHECK(d.OnCombat(76708, n += 800) == rc::Match::Advanced);   // Luminous Staff
 		CHECK(d.OnCombat(76924, n += 800) == rc::Match::Advanced);   // Gleaming Blade
 		CHECK(d.OnCombat(77366, n += 700) == rc::Match::Advanced);   // Lucent Thrust
@@ -481,11 +482,10 @@ int main(int argc, char** argv)
 		// Back on Greatsword about 8.5s after the first casts, with Zealous Blade's shorter recharges everything
 		// quick is ready again; after it comes the swap, because the Forge is done on this weapon.
 		printf("dynamic, back from the forge: %s\n", planned(d, 6).c_str());
-		CHECK(planned(d, 6) == "gs4 gs2 gs3 gs5 daring swap"); // quick skills and what was left unused, then swap
+		CHECK(planned(d, 4) == "gs4 gs2 gs3 swap"); // the quick skills, then swap: the Forge is done on this weapon
 
-		// Weapon swap by key moves to the Hammer priorities.
-		for (int i = 0; i < 6 && Current(d).Key != "swap"; i++) { d.Skip(n += 700); }
-		CHECK(Current(d).Key == "swap");
+		// Weapon swap by key, pressed before the overlay asks for it: believed anyway, there is no game event for it.
+		CHECK(Current(d).Key != "swap");
 		CHECK(d.OnKey("swap", n += 300) == rc::Match::Advanced);
 		CHECK(d.DynamicState() == "hammer");
 		CHECK(Current(d).Key == "ham2");
@@ -538,6 +538,39 @@ int main(int argc, char** argv)
 		v.OnCombat(77339, n += 2000);                                // hammer
 		v.OnKey("f4", n += 1500);
 		CHECK(v.Remaining(enter, n + 1000) > 6.9f && v.Remaining(enter, n + 1000) < 7.1f);   // 10 x 0.8 = 8s
+	}
+
+	// --- found in a 0.5.2 play log ---------------------------------------------------------------------
+	{
+		rc::Engine z;
+		z.DynamicWanted = true;
+		z.SetRotation(&rot);
+		uint64_t n = 40000000;
+		z.SmartRestart(n, true);
+		int f1 = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "f1") { f1 = (int)i; } }
+
+		// Leap of Faith more than six seconds after the symbol is still a normal step, not ignored.
+		CHECK(z.OnCombat(9146, n += 500) == rc::Match::Advanced);
+		CHECK(z.OnCombat(9081, n += 4000) == rc::Match::Advanced);
+		CHECK(z.OnCombat(9080, n += 3000) == rc::Match::Advanced);
+
+		// Swapping to the Hammer when the overlay did not ask, then hitting with it: the stance follows.
+		z.OnKey("swap", n += 500);
+		CHECK(z.DynamicState() == "hammer");
+		CHECK(z.OnCombat(9194, n += 600) == rc::Match::Advanced);   // Mighty Blow
+
+		// Radiant Justice comes back when the target dies (Renewed Justice).
+		z.OnKey("f1", n += 500);
+		CHECK(z.Remaining(f1, n + 1000) > 10.0f);
+		z.OnKill(n += 1500);
+		CHECK(z.Remaining(f1, n) == 0.0f);
+
+		// Instants ride along on the current step only.
+		const rc::Step* now = z.StepAt(z.Position());
+		const rc::Step* next = z.StepAt(z.Position() + 1);
+		CHECK(now && !now->With.empty());
+		CHECK(next && next->With.size() == next->WeaveFrom);
 	}
 
 	// --- display names for sets

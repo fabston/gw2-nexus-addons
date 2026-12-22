@@ -42,6 +42,7 @@ namespace rc
 		std::string           Group;              // which kit weapon it belongs to (Radiant Forge: hammer, staff, sword, shield)
 		float                 CdShort    = 0.0f;  // shorter recharge when the last kit visit used at most ShortMaxGroups weapons
 		int                   ShortMaxGroups = 1;
+		bool                  ResetOnKill = false; // ready again when the target dies (Renewed Justice)
 	};
 
 	struct Step
@@ -51,6 +52,8 @@ namespace rc
 		std::string      Note;
 		bool             Optional = false;
 		bool             LineEnd  = false; // last step of a line in the guide; only affects the full-rotation view
+		size_t           WeaveFrom = (size_t)-1; // dynamic mode: instants from this index on ride along and are not graded
+		std::string      To;               // dynamic mode: stance this step leads to, if not the skill's usual one
 	};
 
 	// Something the overlay should flash when a condition is met (e.g. low health), with skills to suggest.
@@ -72,6 +75,9 @@ namespace rc
 		bool             Once        = false; // once per visit to the stance (skills with no known recharge)
 		std::vector<int> NeedsReady;          // only worth doing while these skills are ready (Enter Forge <- Dazzling Hammer)
 		float            MinStanceSec = 0.0f; // only after this long in the stance (do not swap straight back)
+		bool             Chain       = false; // second half of a flip skill: comes before everything else while it is pending
+		bool             InStance    = false; // the 'after' skill must have been used during this visit to the stance
+		std::string      To;                  // stance this entry leads to, overriding the skill's own (short / long Forge visit)
 		float            RecentSec   = 6.0f;
 		std::string      Note;
 	};
@@ -81,6 +87,7 @@ namespace rc
 		std::vector<DynEntry> Priority;
 		int                   Filler   = -1;    // what to do while everything recharges (auto attack)
 		bool                  PerVisit = false; // each entry once per visit (Radiant Forge)
+		bool                  Ordered  = false; // a fixed sequence for the visit, done in order; entries that are recharging are skipped
 	};
 
 	struct Rotation
@@ -156,6 +163,8 @@ namespace rc
 		// held and what is still recharging, instead of always starting at the top.
 		// aFromTop: the fight is over, so go back to the very first step whatever weapon is in hand.
 		void SmartRestart(uint64_t aNowMs, bool aFromTop = false);
+		// The target died: skills that reset on a kill are ready again.
+		void OnKill(uint64_t aNowMs);
 		// Moves past optional steps whose skill is still recharging. Returns true if the position changed.
 		bool SettleSkips(uint64_t aNowMs);
 
@@ -225,8 +234,8 @@ namespace rc
 		float BaseCooldown(int aSkill) const; // the file's recharge, or the dynamic-only one while dynamic mode is on
 		float LearnedScale() const;           // how the player's learned recharges compare with the listed ones (alacrity or not)
 		void  Replan(uint64_t aNowMs);
-		void  DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed,
-							std::vector<std::string>& aGroups, int& aVisitGroups, uint64_t aTimeMs, uint64_t& aSince) const;
+		void  DynTransition(int aSkill, const std::string& aTo, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed,
+							std::vector<std::string>& aGroups, int& aVisitGroups, uint64_t aTimeMs, uint64_t& aSince, size_t& aOrder) const;
 		void  AfterAdvance(const Step& aDone, uint64_t aNowMs);
 		void  ExpirePresses(uint64_t aNowMs);
 		void  NoteWeapon(const Step& aDone);
@@ -261,6 +270,7 @@ namespace rc
 		std::vector<std::string>                       DGroups;      // kit weapons used during this visit
 		int                                            DVisitGroups = 99; // ... and how many the last finished kit visit used
 		uint64_t                                       DSince = 0;        // when the current stance was entered
+		size_t                                         DOrder = 0;        // next entry of an ordered stance
 		std::vector<Step>                              Plan;         // predicted steps, Plan[0] = now
 		Step                                           PrevStep;     // the step done last
 		uint64_t                                       PlanAt = 0;

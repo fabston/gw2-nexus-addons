@@ -145,17 +145,125 @@ def heal_luminary(rot):
             "forge": {
                 "priority": [
                     {"skill": "forge_2a"},
-                    {"skill": "forge_2b", "after": "forge_2a", "within": 5},
+                    {"skill": "forge_2b", "after": "forge_2a", "within": 8, "chain": True},
                     {"skill": "forge_3a"},
-                    {"skill": "forge_3b", "after": "forge_3a", "within": 5},
+                    {"skill": "forge_3b", "after": "forge_3a", "within": 8, "chain": True},
                     {"skill": "forge_4a"},
-                    {"skill": "forge_4b", "after": "forge_4a", "within": 5},
+                    {"skill": "forge_4b", "after": "forge_4a", "within": 8, "chain": True},
                     {"skill": "forge_5a"},
-                    {"skill": "forge_5b", "after": "forge_5a", "within": 5},
+                    {"skill": "forge_5b", "after": "forge_5a", "within": 8, "chain": True},
                     {"skill": "exit_forge"},
                 ],
             },
         },
+    }
+
+
+def spear_luminary(base):
+    """Power Luminary with spear and greatsword: the build Snow Crows benchmarks (about 42k). It shares the
+    greatsword, Forge, virtue and utility skills with the greatsword / hammer file, so it is derived from that."""
+    keep = ("gs", "forge", "enter", "exit", "swap", "f1", "f2", "f3", "effulgent", "piercing", "daring", "heal")
+    skills = {k: dict(v) for k, v in base["skills"].items() if k.startswith(keep)}
+    skills["enter"]["to"] = "forge_long"
+    skills.update({
+        "spear1": {"name": "Daybreaking Slash", "slot": "w1", "set": "spear", "cast": 0.6, "dedupe_ms": 300, "ids": [73055],
+                   "icon": "9CE5430CF8490EAC2512AAC1C8362DD24A65D428/3379124.png"},
+        "spear2": {"name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "dyn_cd": 8, "ids": [72940],
+                   "icon": "E1207948233A0CAC25B25F4B1240773719CC6838/3379125.png"},
+        "spear3": {"name": "Gleaming Disc", "slot": "w3", "set": "spear", "cast": 0.75, "dyn_cd": 12, "dedupe_ms": 1500, "ids": [72978],
+                   "icon": "0A7A6902DC73F1C8A50907DAAE080A3CA40BC44F/3379127.png"},
+        "spear4": {"name": "Solar Storm", "slot": "w4", "set": "spear", "cast": 0.75, "dyn_cd": 15, "dedupe_ms": 4000, "ids": [73094],
+                   "icon": "D026ABCF610D6E9615A2F7BDB8716EAFB99AAAFB/3379128.png"},
+        "spear5": {"name": "Symbol of Luminance", "slot": "w5", "set": "spear", "cast": 0.5, "dyn_cd": 20, "dedupe_ms": 6000, "ids": [73132],
+                   "icon": "0E1E2D69CBC3C0E36217506C6CCB710138035373/3379129.png"},
+        "forge1": {"name": "Glaring Burst", "slot": "w1", "set": "forge", "cast": 0.5, "dedupe_ms": 300,
+                   "ids": [76572, 76950, 76982, 77058, 78674, 78730], "icon": "7E68406FAAC4FFF878CDD307B257C9D6AECE2935/3680152.png"},
+    })
+
+    def steps(keys):
+        out = []
+        for key in keys:
+            end = key.endswith("|")
+            step = {"skill": key.rstrip("|")}
+            if end:
+                step["line_end"] = True
+            out.append(step)
+        return out
+
+    greatsword = ["gs4", "gs2", "gs3", "enter", "forge2a", "forge2b", "exit", "gs5", "gs2", "gs4", "gs3", "swap|"]
+    spear = ["spear3", "spear2", "enter", "forge2a", "forge2b"] + ["forge1"] * 5 + ["forge3", "forge4a", "forge4b", "forge2a", "forge2b", "exit",
+             "spear5", "spear2", "spear3", "spear4", "swap|"]
+    return {
+        "name": "Power Luminary Spear / Greatsword (Snow Crows)",
+        "source": "https://snowcrows.com/builds/raids/guardian/power-luminary-spear-greatsword",
+        "tags": ["Benchmark"],
+        "profession": base["profession"],
+        "specialization": base["specialization"],
+        "weapons": ["spear", "gs"],
+        "set_names": {"gs": "Greatsword", "spear": "Spear", "forge": "Radiant Forge"},
+        "alerts": base.get("alerts", {}),
+        "_help": [
+            "Snow Crows' benchmark build (about 42k on the golem), with MetaBattle's rules. Needs Janthir Wilds for the spear.",
+            "Greatsword: symbol, Whirling Wrath, Leap, auto attacks, a one-second Forge dip for Dazzling Hammer + Shining Spin,",
+            "then Binding Blade, Whirling Wrath, symbol, Leap, swap.",
+            "Spear: Gleaming Disc, Helio Rush, then the long Forge visit: 2 2, Glaring Burst x5, 3, 4 4, 2 2, exit;",
+            "then Symbol of Luminance, Helio Rush, Gleaming Disc, Solar Storm, swap.",
+            "Detonate a light aura (Piercing Stance, else F3) right before entering the Forge on greatsword.",
+            "The benchmark opens already inside the Forge; here a fight simply starts on spear.",
+            "Helio Rush's recharge (8s) is an estimate from the benchmark log; the API does not list a usable value."
+        ],
+        "skills": skills,
+        "dynamic": {
+            "start": "spear",
+            "weave": ["effulgent", "f1", "f2", "piercing", "f3"],
+            "states": {
+                "spear": {
+                    "filler": "spear1",
+                    "priority": [
+                        {"skill": "spear5", "after": "exit", "in_stance": True, "within": 60, "note": "First after leaving the Forge"},
+                        {"skill": "spear3"},
+                        {"skill": "spear2", "note": "Hold the cursor over the UI to stay in place"},
+                        {"skill": "spear4", "after": "exit", "in_stance": True, "within": 60},
+                        {"skill": "swap", "after": "exit", "in_stance": True, "within": 60},
+                        {"skill": "enter", "to": "forge_long", "needs_ready": ["forge2a"]},
+                        {"skill": "swap", "min_stance_s": 14},
+                    ],
+                },
+                "gs": {
+                    "filler": "gs1",
+                    "priority": [
+                        {"skill": "gs5", "after": "exit", "in_stance": True, "within": 60},
+                        {"skill": "gs4"},
+                        {"skill": "gs2", "note": "Stand inside the target so the projectiles hit"},
+                        {"skill": "gs3", "note": "Leap through the symbol for a light aura"},
+                        {"skill": "swap", "after": "exit", "in_stance": True, "within": 60},
+                        {"skill": "enter", "to": "forge_short", "needs_ready": ["forge2a"], "note": "Detonate first: Piercing Stance or F3"},
+                        {"skill": "swap", "min_stance_s": 14},
+                    ],
+                },
+                "forge_short": {
+                    "priority": [
+                        {"skill": "forge2a"},
+                        {"skill": "forge2b", "after": "forge2a", "within": 8, "chain": True},
+                        {"skill": "exit", "note": "One weapon only: the Forge is back in 5 seconds"},
+                    ],
+                },
+                "forge_long": {
+                    "ordered": True,
+                    "priority": [
+                        {"skill": "forge2a"}, {"skill": "forge2b"},
+                        {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"},
+                        {"skill": "forge3", "note": "Symbol first, so the next skills combo"},
+                        {"skill": "daring"},
+                        {"skill": "forge4a"}, {"skill": "forge4b"},
+                        {"skill": "forge2a"}, {"skill": "forge2b", "note": "Always leave on the hammer"},
+                        {"skill": "exit"},
+                    ],
+                },
+            },
+        },
+        "opener": [],
+        "loop": steps(greatsword + spear),
     }
 
 
@@ -167,6 +275,9 @@ def main():
         tune(rot)
         save(path, rot)
         print("tuned", path)
+    spear_path = os.path.join(folder, "power_luminary_spear.json")
+    save(spear_path, spear_luminary(load(os.path.join(folder, "power_luminary.json"))))
+    print("built", spear_path)
 
 
 if __name__ == "__main__":

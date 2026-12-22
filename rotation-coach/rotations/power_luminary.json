@@ -67,7 +67,7 @@
 
     "heal":      { "name": "Litany of Wrath",      "slot": "heal",  "set": "instant", "cd": 20, "ids": [21664], "detect": "both", "icon": "77077EDEB2AF1F3D4062E6428000F44F77616ADE/699527.png" },
 
-    "f1":        { "name": "Radiant Justice",      "slot": "f1",    "set": "instant", "cd": 20, "ids": [78837], "detect": "both", "icon": "4AA777300AE7D0681907353CA69FBAFD7E649253/3713157.png" },
+    "f1":        { "name": "Radiant Justice",      "slot": "f1",    "set": "instant", "cd": 20, "reset_on_kill": true, "ids": [78837], "detect": "both", "icon": "4AA777300AE7D0681907353CA69FBAFD7E649253/3713157.png" },
     "f2":        { "name": "Radiant Resolve",      "slot": "f2",    "set": "instant", "cd": 30, "ids": [78604, 78514], "detect": "both", "icon": "FA9E0C3E1024084F9E0F5505DAD826E242580C58/3713158.png" },
     "f3":        { "name": "Radiant Courage",      "slot": "f3",    "set": "instant", "cd": 45, "ids": [78358, 78770], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },
     "effulgent": { "name": "Effulgent Stance",     "slot": "util3", "set": "instant", "cd": 20, "ids": [76813], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
@@ -88,6 +88,9 @@
       "A stance is a 'set' name. 'after' + 'within' = only right after that skill. 'per_visit' = each entry once per visit.",
       "'filler' is shown while everything recharges. Skills move between stances with 'to' (see enter, exit, swap).",
       "'needs_ready': only offered while those skills are ready. 'weave': instants shown with the current skill whenever ready.",
+      "'chain': second half of a flip skill, always offered first while pending (pressing anything else loses it).",
+      "'in_stance': the 'after' skill must have been used since arriving on this weapon. 'min_stance_s': not before that long.",
+      "'ordered': true makes a stance a fixed sequence for the visit. An entry's 'to' picks which stance it leads to.",
       "Forge skills keep their own recharge between visits ('dyn_cd'), as the benchmark logs show.",
       "Enter Forge recharges from the exit: 10s, or 5s ('cd_short') after a visit that used at most one radiant weapon ('group').",
       "Greatsword recharges include Zealous Blade (-20%). Cast times are the wiki's.",
@@ -103,12 +106,12 @@
         "priority": [
           { "skill": "gs4" },
           { "skill": "gs2", "note": "Stand inside the target so the projectiles hit" },
-          { "skill": "gs3", "after": "gs4", "within": 6, "note": "Leap through the symbol for a light aura" },
+          { "skill": "gs3", "note": "Leap through the symbol for a light aura" },
+          { "skill": "swap", "after": "exit", "in_stance": true, "within": 60, "note": "Forge done on this weapon: swap" },
           { "skill": "gs5" },
           { "skill": "daring" },
-          { "skill": "swap", "after": "exit", "within": 8, "note": "Forge done on this weapon: swap" },
           { "skill": "enter", "needs_ready": ["forge2a"], "note": "Enter while a symbol is still up" },
-          { "skill": "swap" }
+          { "skill": "swap", "min_stance_s": 12 }
         ]
       },
       "hammer": {
@@ -117,18 +120,18 @@
           { "skill": "ham2" },
           { "skill": "ham4" },
           { "skill": "ham3" },
-          { "skill": "swap", "after": "exit", "within": 8, "note": "Forge done on this weapon: swap" },
+          { "skill": "swap", "after": "exit", "in_stance": true, "within": 60, "note": "Forge done on this weapon: swap" },
           { "skill": "enter", "needs_ready": ["forge2a"] },
-          { "skill": "swap" }
+          { "skill": "swap", "min_stance_s": 12 }
         ]
       },
       "forge": {
         "priority": [
           { "skill": "forge3" },
           { "skill": "forge4a" },
-          { "skill": "forge4b", "after": "forge4a", "within": 5 },
+          { "skill": "forge4b", "after": "forge4a", "within": 8, "chain": true, "note": "Press 4 again before anything else" },
           { "skill": "forge2a" },
-          { "skill": "forge2b", "after": "forge2a", "within": 5, "note": "Always finish the Forge on 2" },
+          { "skill": "forge2b", "after": "forge2a", "within": 8, "chain": true, "note": "Press 2 again, then leave" },
           { "skill": "exit" }
         ]
       }

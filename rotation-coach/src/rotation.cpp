@@ -84,6 +84,7 @@ namespace rc
 				s.Group    = j.value("group", std::string());
 				s.CdShort  = j.value("cd_short", 0.0f);
 				s.ShortMaxGroups = j.value("cd_short_max_weapons", 1);
+				s.ResetOnKill = j.value("reset_on_kill", false);
 
 				std::string detect = j.value("detect", std::string("combat"));
 				s.DetectMode = detect == "key" ? Detect::Key : detect == "both" ? Detect::Both : Detect::Combat;
@@ -136,6 +137,7 @@ namespace rc
 				{
 					DynState state;
 					state.PerVisit = st.value().value("per_visit", false);
+					state.Ordered  = st.value().value("ordered", false);
 					if (st.value().contains("filler") && !find(st.value()["filler"].get<std::string>(), state.Filler)) { return false; }
 					for (const json& e : st.value()["priority"])
 					{
@@ -147,6 +149,9 @@ namespace rc
 							entry.RecentSec = e.value("within", 6.0f);
 							entry.Once      = e.value("once", false);
 							entry.MinStanceSec = e.value("min_stance_s", 0.0f);
+							entry.Chain     = e.value("chain", false);
+							entry.InStance  = e.value("in_stance", false);
+							entry.To        = e.value("to", std::string());
 							if (e.contains("after") && !find(e["after"].get<std::string>(), entry.NeedsRecent)) { return false; }
 							if (e.contains("needs_ready"))
 							{
@@ -172,6 +177,13 @@ namespace rc
 					Dyn[st.key()] = std::move(state);
 				}
 				if (!Dyn.count(DynStart)) { aError = "dynamic mode: 'start' must name one of the states"; return false; }
+				for (const auto& st : Dyn)
+				{
+					for (const DynEntry& entry : st.second.Priority)
+					{
+						if (!entry.To.empty() && entry.To != "weapon" && entry.To != "other" && !Dyn.count(entry.To)) { aError = "dynamic mode: unknown stance '" + entry.To + "'"; return false; }
+					}
+				}
 				if (dyn.contains("weave"))
 				{
 					for (const json& w : dyn["weave"])
@@ -301,6 +313,7 @@ namespace rc
 			DWeapon = Rot->DynStart;
 			std::fill(DUsed.begin(), DUsed.end(), false);
 			DGroups.clear();
+			DOrder = 0;
 			Replan(PlanAt);
 		}
 	}
@@ -400,23 +413,35 @@ namespace rc
 	}
 
 	// What stance a cast leaves the player in.
-	void Engine::DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed,
-							   std::vector<std::string>& aGroups, int& aVisitGroups, uint64_t aTimeMs, uint64_t& aSince) const
+	void Engine::DynTransition(int aSkill, const std::string& aTo, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed,
+							   std::vector<std::string>& aGroups, int& aVisitGroups, uint64_t aTimeMs, uint64_t& aSince, size_t& aOrder) const
 	{
-		const Skill& skill = Rot->Skills[aSkill];
-		std::string  next  = aState;
+		const Skill&       skill = Rot->Skills[aSkill];
+		const std::string& to    = aTo.empty() ? skill.To : aTo;
+		std::string        next  = aState;
 		if (!skill.Group.empty() && std::find(aGroups.begin(), aGroups.end(), skill.Group) == aGroups.end()) { aGroups.push_back(skill.Group); }
-		if (skill.To == "weapon") { aVisitGroups = (int)aGroups.size(); } // leaving the kit: remember how many of its weapons were used
-		if (skill.To == "weapon") { next = aWeapon; }
-		else if (skill.To == "other")
+		if (to == "weapon") { aVisitGroups = (int)aGroups.size(); } // leaving the kit: remember how many of its weapons were used
+
+		// an ordered stance moves on past the entry that was just done
+		auto here = Rot->Dyn.find(aState);
+		if (here != Rot->Dyn.end() && here->second.Ordered)
+		{
+			for (size_t k = aOrder; k < here->second.Priority.size(); k++)
+			{
+				if (here->second.Priority[k].Skill == aSkill) { aOrder = k + 1; break; }
+			}
+		}
+
+		if (to == "weapon") { next = aWeapon; }
+		else if (to == "other")
 		{
 			for (const std::string& weapon : Rot->Weapons)
 			{
 				if (weapon != aWeapon && Rot->Dyn.count(weapon)) { next = weapon; break; }
 			}
 		}
-		else if (!skill.To.empty())        { next = skill.To; }
-		else if (Rot->Dyn.count(skill.Set)) { next = skill.Set; } // using a stance's skill means being in it
+		else if (!to.empty() && Rot->Dyn.count(to)) { next = to; }
+		else if (to.empty() && Rot->Dyn.count(skill.Set)) { next = skill.Set; } // using a stance's skill means being in it
 
 		if (next != aState)
 		{
@@ -424,6 +449,7 @@ namespace rc
 			std::fill(aUsed.begin(), aUsed.end(), false);
 			aGroups.clear();
 			aSince = aTimeMs;
+			aOrder = 0;
 		}
 		if (IsWeaponSet(aState)) { aWeapon = aState; }
 		aUsed[aSkill] = true;
@@ -437,50 +463,82 @@ namespace rc
 		Plan.clear();
 		if (!Rot || !Rot->HasDynamic()) { return; }
 
-		std::string           state  = DState, weapon = DWeapon;
-		std::vector<bool>     used   = DUsed;
+		std::string              state = DState, weapon = DWeapon;
+		std::vector<bool>        used  = DUsed;
 		std::vector<std::string> groups = DGroups;
-		int                   visit  = DVisitGroups;
-		uint64_t              since  = DSince;
-		std::vector<uint64_t> last   = LastCast;
-		uint64_t              t      = aNowMs;
-		int                   fillers = 0;
+		int                      visit = DVisitGroups;
+		uint64_t                 since = DSince;
+		size_t                   order = DOrder;
+		std::vector<uint64_t>    last  = LastCast;
+		uint64_t                 t     = aNowMs;
+		int                      fillers = 0;
 
-		for (int guard = 0; Plan.size() < 10 && guard < 60; guard++)
+		for (int guard = 0; Plan.size() < 10 && guard < 80; guard++)
 		{
 			auto found = Rot->Dyn.find(state);
 			if (found == Rot->Dyn.end()) { break; }
 			const DynState& stance = found->second;
 
-			const DynEntry* pick    = nullptr;
-			float           pickWait = 0.0f;
-			const DynEntry* soonest = nullptr;
-			float           wait    = 1e9f;
-			for (const DynEntry& entry : stance.Priority)
+			// Can this entry be done at time t, apart from its own recharge?
+			auto allowed = [&](const DynEntry& aEntry)
 			{
-				if ((stance.PerVisit || entry.Once) && used[entry.Skill]) { continue; }
-				if (entry.NeedsRecent >= 0)
+				if ((stance.PerVisit || aEntry.Once) && used[aEntry.Skill]) { return false; }
+				if (aEntry.NeedsRecent >= 0)
 				{
-					uint64_t before = last[entry.NeedsRecent];
-					if (!before || t < before || (float)(t - before) > entry.RecentSec * 1000.0f) { continue; }
-					if (last[entry.Skill] >= before) { continue; } // already used since: a follow-up fires once per lead-in
+					uint64_t before = last[aEntry.NeedsRecent];
+					if (!before || t < before || (float)(t - before) > aEntry.RecentSec * 1000.0f) { return false; }
+					if (aEntry.InStance && before < since) { return false; }
+					if (last[aEntry.Skill] >= before) { return false; } // already used since: a follow-up fires once per lead-in
 				}
-				if (entry.MinStanceSec > 0.0f && (t < since || (float)(t - since) < entry.MinStanceSec * 1000.0f)) { continue; }
-				bool worthIt = true;
-				for (int needed : entry.NeedsReady) { worthIt &= RemainingAt(needed, t, last, visit) <= 1.0f; }
-				if (!worthIt) { continue; }
-				float left = RemainingAt(entry.Skill, t, last, visit);
-				// A higher priority that is back within a second is worth the short wait over taking a lower one.
-				if (left <= 1.0f) { pick = &entry; pickWait = left; break; }
-				if (left < wait) { wait = left; soonest = &entry; }
+				if (aEntry.MinStanceSec > 0.0f && (t < since || (float)(t - since) < aEntry.MinStanceSec * 1000.0f)) { return false; }
+				for (int needed : aEntry.NeedsReady)
+				{
+					if (RemainingAt(needed, t, last, visit) > 1.0f) { return false; }
+				}
+				return true;
+			};
+
+			const DynEntry* pick     = nullptr;
+			float           pickWait = 0.0f;
+			const DynEntry* soonest  = nullptr;
+			float           wait     = 1e9f;
+
+			if (stance.Ordered)
+			{
+				// the visit's fixed sequence: take the next entry, passing over anything that will not be back soon
+				while (order < stance.Priority.size())
+				{
+					const DynEntry& entry = stance.Priority[order];
+					float left = RemainingAt(entry.Skill, t, last, visit);
+					if (!allowed(entry) || left > 3.0f) { order++; continue; }
+					pick = &entry; pickWait = left;
+					break;
+				}
+			}
+			else
+			{
+				// the second half of a flip skill is lost if anything else is pressed first, so it always goes first
+				for (const DynEntry& entry : stance.Priority)
+				{
+					if (entry.Chain && allowed(entry)) { pick = &entry; break; }
+				}
+				for (size_t k = 0; !pick && k < stance.Priority.size(); k++)
+				{
+					const DynEntry& entry = stance.Priority[k];
+					if (!allowed(entry)) { continue; }
+					float left = RemainingAt(entry.Skill, t, last, visit);
+					// A higher priority that is back within half a second is worth the wait over taking a lower one.
+					if (left <= 0.5f) { pick = &entry; pickWait = left; break; }
+					if (left < wait) { wait = left; soonest = &entry; }
+				}
 			}
 
 			int              skill = -1;
 			std::vector<int> with;
-			std::string      note;
+			std::string      note, to;
 			if (pick)
 			{
-				skill = pick->Skill; with = pick->With; note = pick->Note;
+				skill = pick->Skill; with = pick->With; note = pick->Note; to = pick->To;
 				t += (uint64_t)(pickWait * 1000.0f);
 				fillers = 0;
 			}
@@ -494,7 +552,7 @@ namespace rc
 			else if (Plan.empty())
 			{
 				// nothing is ready and there is no filler: show what comes back first, with its countdown
-				skill = soonest->Skill; with = soonest->With; note = soonest->Note;
+				skill = soonest->Skill; with = soonest->With; note = soonest->Note; to = soonest->To;
 				t += (uint64_t)(wait * 1000.0f);
 				fillers = 0;
 			}
@@ -506,15 +564,21 @@ namespace rc
 			}
 
 			Step step;
-			step.Skill = skill;
-			step.With  = with;
-			step.Note  = note;
-			// instants that are ready ride along with whatever is cast next
-			for (int weave : Rot->DynWeave)
+			step.Skill     = skill;
+			step.With      = with;
+			step.Note      = note;
+			step.To        = to;
+			step.WeaveFrom = step.With.size();
+			// Instants that are ready ride along with what is cast right now. They are shown on the current step
+			// only: on later ones they would be guesses, and they are not graded as forgotten.
+			if (Plan.empty())
 			{
-				if (step.With.size() >= 4 || weave == skill) { continue; }
-				if (std::find(step.With.begin(), step.With.end(), weave) != step.With.end()) { continue; }
-				if (RemainingAt(weave, t, last, visit) <= 0.5f) { step.With.push_back(weave); }
+				for (int weave : Rot->DynWeave)
+				{
+					if (step.With.size() >= 5 || weave == skill) { continue; }
+					if (std::find(step.With.begin(), step.With.end(), weave) != step.With.end()) { continue; }
+					if (RemainingAt(weave, t, last, visit) <= 0.5f) { step.With.push_back(weave); }
+				}
 			}
 			for (int instant : step.With) { last[instant] = t; }
 			Plan.push_back(step);
@@ -522,8 +586,18 @@ namespace rc
 			last[skill] = t;
 			for (int reset : Rot->Skills[skill].Resets) { last[reset] = 0; }
 			t += (uint64_t)(std::max(0.1f, Rot->Skills[skill].Cast) * 1000.0f);
-			DynTransition(skill, state, weapon, used, groups, visit, t, since);
+			DynTransition(skill, to, state, weapon, used, groups, visit, t, since, order);
 		}
+	}
+
+	void Engine::OnKill(uint64_t aNowMs)
+	{
+		if (!Rot) { return; }
+		for (size_t i = 0; i < Rot->Skills.size(); i++)
+		{
+			if (Rot->Skills[i].ResetOnKill) { LastCast[i] = 0; }
+		}
+		if (IsDynamic()) { Replan(aNowMs); }
 	}
 
 	// After a step was done: sequence mode works out the weapon and skips what is recharging; dynamic mode
@@ -533,7 +607,7 @@ namespace rc
 		if (IsDynamic())
 		{
 			PrevStep = aDone;
-			DynTransition(aDone.Skill, DState, DWeapon, DUsed, DGroups, DVisitGroups, aNowMs, DSince);
+			DynTransition(aDone.Skill, aDone.To, DState, DWeapon, DUsed, DGroups, DVisitGroups, aNowMs, DSince, DOrder);
 			if (IsWeaponSet(DWeapon)) { CurWeapon = DWeapon; }
 			Replan(aNowMs);
 		}
@@ -616,7 +690,7 @@ namespace rc
 		{
 			// A new target keeps the stance the player is in; the end of a fight goes back to the starting one.
 			if (aFromTop || !Rot->Dyn.count(DState)) { DState = Rot->DynStart; DWeapon = Rot->DynStart; }
-			if (aFromTop) { DSince = aNowMs; }
+			if (aFromTop) { DSince = aNowMs; DOrder = 0; DGroups.clear(); }
 			std::fill(DUsed.begin(), DUsed.end(), false);
 			PrevPos = -1;
 			LastAdvance = aNowMs;
@@ -759,7 +833,7 @@ namespace rc
 			{
 				const Step* step = StepAt(p);
 				if (!step) { break; }
-				for (size_t w = 0; w < step->With.size(); w++)
+				for (size_t w = 0; w < step->With.size() && w < step->WeaveFrom; w++)
 				{
 					int skill = step->With[w];
 					if (IsWithDone(p, w)) { St.InstantsDone++; }
@@ -876,11 +950,20 @@ namespace rc
 			{
 				if (Rot->Skills[skill].DetectMode != Detect::Key && (Rot->Dyn.count(Rot->Skills[skill].Set) || !Rot->Skills[skill].To.empty()))
 				{
-					DynTransition(skill, DState, DWeapon, DUsed, DGroups, DVisitGroups, aNowMs, DSince);
+					DynTransition(skill, std::string(), DState, DWeapon, DUsed, DGroups, DVisitGroups, aNowMs, DSince, DOrder);
 				}
 			}
 			if (IsWeaponSet(DWeapon)) { CurWeapon = DWeapon; }
 			Replan(aNowMs);
+			// a real skill of this stance, just not the one suggested: that is still progress, not a miss
+			auto stance = Rot->Dyn.find(DState);
+			for (int skill : fresh)
+			{
+				for (size_t k = 0; stance != Rot->Dyn.end() && k < stance->second.Priority.size(); k++)
+				{
+					if (stance->second.Priority[k].Skill == skill && Rot->Skills[skill].DetectMode != Detect::Key) { return Match::Advanced; }
+				}
+			}
 		}
 
 		return TickInstant(skills, false, aNowMs);
@@ -936,6 +1019,30 @@ namespace rc
 				Step done = *step;
 				RecordAdvance(Pos, p, aNowMs);
 				AdvanceTo(p + 1, aNowMs);
+				AfterAdvance(done, aNowMs);
+				return Match::Advanced;
+			}
+		}
+
+		// Dynamic mode: weapon swap and entering or leaving a kit have no game event, only this key. They change
+		// which skills are even possible, so the press is believed whenever the skill looks ready.
+		if (IsDynamic())
+		{
+			bool inKit = !IsWeaponSet(DState);
+			for (size_t i = 0; i < Rot->Skills.size(); i++)
+			{
+				const Skill& skill = Rot->Skills[i];
+				if (skill.Slot != aSlot || skill.DetectMode == Detect::Combat || skill.To.empty()) { continue; }
+				bool leaves = skill.To == "weapon";
+				if (leaves != inKit) { continue; }                 // leave only from a kit; swap or enter only from a weapon
+				// still recharging: the press did nothing (a recharge that started with this very press does not count)
+				if (LastCast[i] != aNowMs && Remaining((int)i, aNowMs) > 0.5f) { continue; }
+				if (LastAccept[i] && aNowMs - LastAccept[i] < skill.DedupeMs) { return Match::Duplicate; }
+				LastAccept[i] = aNowMs;
+				NoteCast({ (int)i }, aNowMs);
+				Step done;
+				done.Skill = (int)i;
+				AdvanceTo(Pos + 1, aNowMs, false);
 				AfterAdvance(done, aNowMs);
 				return Match::Advanced;
 			}

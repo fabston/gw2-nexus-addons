@@ -88,7 +88,7 @@ struct Settings_t
 	bool        KeyAdvance       = true;
 	bool        AutoKeys         = true;  // read skill keys from the game's bind files
 	bool        RestartOnKill    = true;  // new target: restart on the best step right away
-	bool        AssumeAlacrity   = true;  // cooldown estimates use 80% of the base recharge
+	bool        AssumeAlacrity   = false; // start estimates at 80% of the listed recharge (groups with alacrity); off = listed value
 	bool        LowHealthAlert   = true;
 	int         LowHealthPct     = 0;     // 0 = use the rotation file's threshold
 	bool        ScreenFlash      = true;  // red screen edges while health is low
@@ -340,7 +340,10 @@ static void LoadSettings()
 			Settings.KeyAdvance       = j.value("key_advance", Settings.KeyAdvance);
 			Settings.AutoKeys         = j.value("keys_auto", Settings.AutoKeys);
 			Settings.RestartOnKill    = j.value("restart_on_kill", Settings.RestartOnKill);
-			Settings.AssumeAlacrity   = j.value("assume_alacrity", Settings.AssumeAlacrity);
+			// The old "assume_alacrity" defaulted to on, which showed skills as ready about 20% early for anyone
+			// without alacrity. The setting starts over, off; estimates now begin at the listed recharge and only
+			// get shorter when the player is seen casting sooner.
+			Settings.AssumeAlacrity   = j.value("start_with_alacrity", Settings.AssumeAlacrity);
 			Settings.LowHealthAlert   = j.value("low_health_alert", Settings.LowHealthAlert);
 			Settings.LowHealthPct     = std::clamp(j.value("low_health_pct", Settings.LowHealthPct), 0, 90);
 			Settings.ScreenFlash      = j.value("screen_flash", Settings.ScreenFlash);
@@ -458,7 +461,7 @@ static void SaveSettings()
 		j["key_advance"]        = Settings.KeyAdvance;
 		j["keys_auto"]          = Settings.AutoKeys;
 		j["restart_on_kill"]    = Settings.RestartOnKill;
-		j["assume_alacrity"]    = Settings.AssumeAlacrity;
+		j["start_with_alacrity"] = Settings.AssumeAlacrity;
 		j["low_health_alert"]   = Settings.LowHealthAlert;
 		j["low_health_pct"]     = Settings.LowHealthPct;
 		j["screen_flash"]       = Settings.ScreenFlash;
@@ -1042,6 +1045,7 @@ static void OnTargetKilled(const char* aSource)
 	if (now - LastKillMs < 4000) { return; } // the same kill can arrive on the fast feed and again ~2.6s later on the slow one
 	LastKillMs = now;
 	LogStateLocked(aSource, "state", "Target killed");
+	Engine.OnKill(now); // skills that come back on a kill (Radiant Justice) are ready again
 	if (Settings.RestartOnKill && Engine.Started()) { Engine.SmartRestart(now); }
 }
 
@@ -2472,8 +2476,8 @@ static void OptionsSmart(bool& aChanged)
 
 	if (ImGui::Checkbox("Skip skills that are still recharging", &Settings.SkipRecharging)) { aChanged = true; ReselectRotation = true; }
 	HelpMarker("If the next skill was used recently and is estimated to need more than 1.5s, the overlay moves on to the next one\ninstead of telling you to press it. Recharge is estimated from your own casts; the game does not report it.");
-	if (ImGui::Checkbox("Assume alacrity for cooldown estimates", &Settings.AssumeAlacrity)) { aChanged = true; ReselectRotation = true; }
-	HelpMarker("The game does not tell addons real cooldowns, so they are estimated from when you cast.\nOn: 20% faster recharge (normal in groups). Off: base recharge.");
+	if (ImGui::Checkbox("I usually have alacrity (groups)", &Settings.AssumeAlacrity)) { aChanged = true; ReselectRotation = true; }
+	HelpMarker("The game does not tell addons real cooldowns, so they are estimated from when you cast.\nOff: estimates start at the listed recharge and get shorter as you are seen casting sooner.\nOn: they start 20% shorter, as with alacrity. If you turn this on without alacrity, skills show as ready too early.");
 
 	aChanged |= ImGui::Checkbox("Follow my key presses too", &Settings.KeyAdvance);
 	HelpMarker("Weapon swap, Enter/Exit Forge, stances and virtues may leave no combat event.\nFor those the addon watches your skill keys. It never presses anything.");
@@ -2571,7 +2575,7 @@ static std::string BuildDiagnosticsLocked()
 	snprintf(line, sizeof(line), "damage taken last 4s: %.0f, health estimate: %s, full health setting: %d\n", BurstTaken,
 			 (EstHealthAt && Settings.MaxHealth > 0) ? "yes" : "no", Settings.MaxHealth);
 	out << line;
-	out << "settings: key_advance=" << Settings.KeyAdvance << " skip_recharging=" << Settings.SkipRecharging << " assume_alacrity=" << Settings.AssumeAlacrity
+	out << "settings: key_advance=" << Settings.KeyAdvance << " skip_recharging=" << Settings.SkipRecharging << " start_with_alacrity=" << Settings.AssumeAlacrity
 		<< " auto_slots=" << Settings.AutoSlots << " auto_keys=" << Settings.AutoKeys << "\n";
 
 	out << "\nkeys:";

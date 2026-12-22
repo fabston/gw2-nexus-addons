@@ -84,13 +84,13 @@
       "forge": {
         "priority": [
           { "skill": "forge_2a" },
-          { "skill": "forge_2b", "after": "forge_2a", "within": 5 },
+          { "skill": "forge_2b", "after": "forge_2a", "within": 8, "chain": true },
           { "skill": "forge_3a" },
-          { "skill": "forge_3b", "after": "forge_3a", "within": 5 },
+          { "skill": "forge_3b", "after": "forge_3a", "within": 8, "chain": true },
           { "skill": "forge_4a" },
-          { "skill": "forge_4b", "after": "forge_4a", "within": 5 },
+          { "skill": "forge_4b", "after": "forge_4a", "within": 8, "chain": true },
           { "skill": "forge_5a" },
-          { "skill": "forge_5b", "after": "forge_5a", "within": 5 },
+          { "skill": "forge_5b", "after": "forge_5a", "within": 8, "chain": true },
           { "skill": "exit_forge" }
         ]
       }
