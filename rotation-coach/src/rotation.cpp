@@ -486,6 +486,7 @@ namespace rc
 		D.Order  = 0;
 		D.Hold   = 0;
 		D.Moved  = 0;
+		D.Stray.clear();
 		D.Groups.clear();
 		std::fill(D.Used.begin(), D.Used.end(), false);
 		std::fill(D.Declined.begin(), D.Declined.end(), false);
@@ -690,6 +691,19 @@ namespace rc
 					if (RemainingAt(weave, t, last, visit, &history) <= 0.5f) { step.With.push_back(weave); }
 				}
 			}
+			if (Plan.empty())
+			{
+				auto done = WithDone.find(Pos);
+				for (int instant : step.With)
+				{
+					if (done == WithDone.end() || RemainingAt(instant, t, last, visit, &history) > 0.5f) { continue; }
+					// ready again while the rotation stood still: it is owed again, not ticked
+					if (LastCast[instant] && aNowMs > LastCast[instant] && aNowMs - LastCast[instant] > 3000)
+					{
+						done->second.erase(std::remove(done->second.begin(), done->second.end(), instant), done->second.end());
+					}
+				}
+			}
 			for (int instant : step.With)
 			{
 				last[instant] = t;
@@ -874,8 +888,12 @@ namespace rc
 
 	bool Engine::IsWithDone(size_t aPosition, size_t aWithIndex) const
 	{
+		// Kept by skill, not by place in the list: in dynamic mode the list of instants on a step changes as they
+		// recharge, so a place would end up pointing at a different skill.
+		const Step* step = StepAt(aPosition);
 		auto it = WithDone.find(aPosition);
-		return it != WithDone.end() && (it->second & (1u << aWithIndex));
+		if (!step || aWithIndex >= step->With.size() || it == WithDone.end()) { return false; }
+		return std::find(it->second.begin(), it->second.end(), step->With[aWithIndex]) != it->second.end();
 	}
 
 	FightStats Engine::TakeStats()
@@ -1009,7 +1027,7 @@ namespace rc
 				if (aKeyOnly && Rot->Skills[skill].DetectMode == Detect::Combat) { continue; }
 				if (!aKeyOnly && Rot->Skills[skill].DetectMode == Detect::Key) { continue; }
 				if (LastAccept[skill] && aNowMs - LastAccept[skill] < Rot->Skills[skill].DedupeMs) { return Match::Duplicate; }
-				WithDone[p] |= (1u << w);
+				WithDone[p].push_back(skill);
 				LastAccept[skill] = aNowMs;
 				if (aKeyOnly && !EventConfirmed[skill]) { NoteCast({ skill }, aNowMs); }
 				return Match::Instant;
@@ -1072,6 +1090,8 @@ namespace rc
 			{
 				EventConfirmed[skill] = true;
 				KeyMisses[skill]      = 0;
+				// The key ticked it off, but for a confirmed skill the recharge only starts once the game reports it.
+				if (LastCast[skill] < LastKey[skill]) { NoteCast({ skill }, aNowMs, true); }
 				LastSeen[skill]       = aNowMs;
 				keyCounted = true;
 				continue;
@@ -1085,7 +1105,11 @@ namespace rc
 			}
 			skills.push_back(skill);
 		}
-		if (skills.empty()) { return keyCounted ? Match::Duplicate : Match::None; }
+		if (skills.empty())
+		{
+			if (keyCounted && IsDynamic()) { Replan(aNowMs); } // its recharge just started
+			return keyCounted ? Match::Duplicate : Match::None;
+		}
 
 		// An unexpected weapon swap still changes which weapon is in hand.
 		if (aSkillId == ID_WEAPON_SWAP && Rot->Weapons.size() == 2 && !CurWeapon.empty())
@@ -1146,6 +1170,17 @@ namespace rc
 					belongs = stanceNow->second.Priority[k].Skill == skill;
 				}
 				if (justMoved && !belongs && Rot->Skills[skill].To.empty()) { continue; }
+				// A single skill of another stance is not proof the player is there (a late hit, a proc carrying a
+				// skill's name). Mid-fight it takes two such casts in a row; before the first step, one is enough.
+				if (!belongs && Rot->Skills[skill].To.empty() && Progressed)
+				{
+					const std::string& set = Rot->Skills[skill].Set;
+					bool second = D.Stray == set && aNowMs >= D.StrayAt && aNowMs - D.StrayAt < 5000;
+					D.Stray   = set;
+					D.StrayAt = aNowMs;
+					if (!second) { continue; }
+				}
+				if (belongs) { D.Stray.clear(); }
 				if (Rot->Skills[skill].DetectMode != Detect::Key &&
 					(Rot->Dyn.count(Rot->Skills[skill].Set) || Rot->DynSetStance.count(Rot->Skills[skill].Set) || !Rot->Skills[skill].To.empty()))
 				{

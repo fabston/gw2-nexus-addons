@@ -803,6 +803,50 @@ int main(int argc, char** argv)
 		CHECK(e2.Stats().Steps == steps);
 	}
 
+	// --- from a 0.5.12 play log
+	{
+		// In the Forge, one Whirling Wrath event arrives. The overlay must not jump to greatsword skills for it.
+		rc::Engine f;
+		f.DynamicWanted = true;
+		f.SetRotation(&rot);
+		uint64_t n = 98000000;
+		f.SmartRestart(n, true);
+		f.OnCombat(9146, n += 500);
+		f.OnKey("f4", n += 3000);
+		CHECK(f.DynamicState() == "forge");
+		f.OnCombat(76708, n += 1600);                                // Luminous Staff
+		f.OnCombat(9081, n += 1400);                                 // a stray Whirling Wrath
+		CHECK(f.DynamicState() == "forge");
+		CHECK(Current(f).Key == "forge4a");
+		f.OnCombat(76924, n += 800);                                 // Gleaming Blade: still in the Forge
+		CHECK(f.DynamicState() == "forge");
+		// ... but two greatsword skills in a row do mean the player is out (the Forge ran out, say)
+		f.OnCombat(9146, n += 9000); f.OnCombat(9080, n += 900);
+		CHECK(f.DynamicState() == "gs");
+
+		// Effulgent Stance is confirmed by the game. Pressing E ticks it off; the hit that follows must start its
+		// recharge, or it would be asked for again four seconds later.
+		rc::Engine g;
+		g.DynamicWanted = true;
+		g.SetRotation(&rot);
+		int effulgent = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "effulgent") { effulgent = (int)i; } }
+		uint64_t m = 99000000;
+		g.SmartRestart(m, true);
+		g.OnKey("util3", m += 500); g.OnCombat(76813, m += 300);     // first use: now known to be confirmed
+		CHECK(g.IsEventConfirmed(effulgent));
+		m += 30000;
+		g.SettleSkips(m);                                            // the overlay refreshes every frame
+		CHECK(g.Remaining(effulgent, m) == 0.0f);
+		CHECK(g.OnKey("util3", m += 500) == rc::Match::Instant);     // pressed again
+		g.OnCombat(76813, m += 300);                                 // the game reports it
+		CHECK(g.Remaining(effulgent, m + 3000) > 10.0f);             // recharging, not "ready"
+		const rc::Step* now = g.StepAt(g.Position());
+		bool asked = false;
+		for (int w : now->With) { asked |= w == effulgent; }
+		CHECK(!asked);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

@@ -166,6 +166,8 @@ namespace rc
 		size_t                   Order = 0;    // next entry of an ordered stance
 		uint64_t                 Hold  = 0;    // when a weave hold started (0 = none)
 		uint64_t                 Moved = 0;    // when the player last swapped or entered / left a kit on purpose
+		std::string              Stray;        // set of a skill that did not belong to this stance, seen once
+		uint64_t                 StrayAt = 0;
 	};
 
 	enum class Match
@@ -308,6 +310,6 @@ namespace rc
 		Mistake                                        Mis;
 		uint64_t                                       LastStatAdvance = 0;
 		std::unordered_map<uint32_t, std::vector<int>> IdToSkills;
-		std::map<size_t, uint32_t>                     WithDone;     // position -> bitmask of ticked instants
+		std::map<size_t, std::vector<int>>             WithDone;     // position -> instants (skills) ticked off there
 	};
 }
