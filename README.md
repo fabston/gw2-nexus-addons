@@ -10,7 +10,7 @@ It only displays information. It never presses keys or sends input to the game.
 1. Install [Nexus](https://github.com/RaidcoreGG/Nexus).
 2. Install **ArcDPS** and, from the Nexus addon library, **ArcDPS Integration**. This is how the addon learns what you cast.
    Optional: the **RealTime API** addon gives a second source of cast events.
-3. Copy `dist/RotationCoach.dll` into `<Guild Wars 2>/addons/`.
+3. Download `RotationCoach.dll` from the [latest release](https://github.com/fabston/gw2-nexus-addons/releases/latest) and copy it into `<Guild Wars 2>/addons/`.
 4. In game, open Nexus, go to Addons and load **Rotation Coach**.
 
 ## Use
@@ -49,8 +49,12 @@ make test                   # rotation engine tests, run natively
 Nexus updates the addon from this repo's GitHub releases.
 
 1. Raise the number in `rotation-coach/VERSION` (for example `0.2.0`).
-2. Run `make release` in `rotation-coach/`. It rebuilds, runs the tests and puts the DLL in `dist/`.
-3. Commit and push, then publish a GitHub release tagged `v0.2.0` with `dist/RotationCoach.dll` attached.
+2. Commit and push.
+3. Run `make publish` in `rotation-coach/` (needs the GitHub CLI: `brew install gh && gh auth login`).
+
+`make publish` rebuilds, runs the tests and creates the GitHub release `v0.2.0` with the DLL attached.
+It stops if there are uncommitted or unpushed changes, or if that version was already released.
+Add `NOTES="What changed"` for your own release notes, or `DRY_RUN=1` to check everything without publishing.
 
 Nexus offers the update when the release tag is higher than the installed version.
 

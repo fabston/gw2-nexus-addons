@@ -2,11 +2,13 @@
 #   macOS:  brew install mingw-w64 && make
 #   Linux:  apt install g++-mingw-w64-x86-64 make xxd && make
 #   make test    -> runs the rotation engine tests natively (no Windows needed)
-#   make release -> clean build + tests, stages dist/RotationCoach.dll for a GitHub release
+#   make release -> clean build + tests, stages dist/RotationCoach.dll
+#   make publish -> make release, then creates the GitHub release that Nexus updates from
 
 CXX      := x86_64-w64-mingw32-g++
 HOSTCXX  ?= c++
 OUT      := build/RotationCoach.dll
+REPO     := fabston/gw2-nexus-addons
 
 # Single source for the addon version: the VERSION file (major.minor.build, e.g. 0.2.0).
 VERSION  := $(strip $(shell cat VERSION))
@@ -58,14 +60,27 @@ release:
 	$(MAKE) all
 	@mkdir -p ../dist
 	cp $(OUT) ../dist/RotationCoach.dll
-	@echo ""
-	@echo "Release v$(VERSION) is staged in dist/RotationCoach.dll. To publish it:"
-	@echo "  1. Commit and push (including dist/RotationCoach.dll and VERSION)."
-	@echo "  2. On GitHub: Releases > Draft a new release, tag v$(VERSION), attach dist/RotationCoach.dll, publish."
-	@echo "     With the GitHub CLI:  gh release create v$(VERSION) ../dist/RotationCoach.dll --title v$(VERSION) --notes \"...\""
-	@echo "Nexus only offers the update if v$(VERSION) is higher than the version players have installed."
+	@echo "Release v$(VERSION) is staged in dist/RotationCoach.dll. Run 'make publish' to put it on GitHub."
+
+# Refuses to publish anything that is not exactly what is on GitHub, or a version that already exists.
+# (dist/ is build output, so it is left out of the "uncommitted changes" check.)
+publish-check:
+	@command -v gh >/dev/null || { echo "GitHub CLI not found. Install it: brew install gh && gh auth login"; exit 1; }
+	@if gh release view v$(VERSION) --repo $(REPO) >/dev/null 2>&1; then echo "Release v$(VERSION) already exists. Raise the number in VERSION first."; exit 1; fi
+	@test -z "$$(git status --porcelain -- ':/' ':(exclude,top)dist')" || { echo "There are uncommitted changes. Commit them first:"; git status --short -- ':/' ':(exclude,top)dist'; exit 1; }
+	@git fetch -q origin
+	@test "$$(git rev-parse HEAD)" = "$$(git rev-parse '@{u}')" || { echo "This branch is not in sync with GitHub. Push (or pull) first."; exit 1; }
+
+# Builds and creates the GitHub release v<VERSION> with the DLL attached. Nexus updates from there.
+#   make publish                      -> release notes generated from the commits
+#   make publish NOTES="What changed" -> your own notes
+#   make publish DRY_RUN=1            -> build and run every check, but only print the final command
+publish: publish-check release
+	$(if $(DRY_RUN),@echo "[dry run] would run:",) gh release create v$(VERSION) ../dist/RotationCoach.dll --repo $(REPO) \
+		--target $$(git rev-parse HEAD) --title "Rotation Coach v$(VERSION)" $(if $(NOTES),--notes "$(NOTES)",--generate-notes)
+	@$(if $(DRY_RUN),true,echo "Published: https://github.com/$(REPO)/releases/tag/v$(VERSION)")
 
 clean:
 	rm -rf build
 
-.PHONY: all test release clean
+.PHONY: all test release publish publish-check clean
