@@ -113,6 +113,7 @@ struct Settings_t
 	std::map<std::string, std::map<std::string, std::vector<uint32_t>>> LearnedIds; // rotation file -> skill key -> extra event IDs
 	bool        AutoSlots        = true;  // work out which utility slot a skill is in from the keys actually pressed
 	bool        DynamicMode      = true;  // pick the best ready skill from the rotation's priorities, where it has them
+	bool        PrefightOpener   = false; // show "enter the Forge before the pull" as the first step
 	int         MaxHealth        = 0;     // the player's full health, for the health estimate; 0 = not given
 	int         BurstPct         = 35;    // warn when this share of health was lost within four seconds
 	std::map<std::string, std::map<std::string, float>> LearnedCd; // rotation file -> skill key -> learned recharge (s)
@@ -397,6 +398,7 @@ static void LoadSettings()
 			}
 			Settings.AutoSlots = j.value("auto_slots", Settings.AutoSlots);
 			Settings.DynamicMode = j.value("dynamic_mode", Settings.DynamicMode);
+			Settings.PrefightOpener = j.value("prefight_opener", Settings.PrefightOpener);
 			Settings.MaxHealth   = std::clamp(j.value("max_health", Settings.MaxHealth), 0, 100000);
 			Settings.BurstPct    = std::clamp(j.value("burst_pct", Settings.BurstPct), 10, 90);
 			// recharge learned by older versions could be wrong (duplicate feed, or inflated by slow play): start over once
@@ -508,6 +510,7 @@ static void SaveSettings()
 		}
 		j["auto_slots"] = Settings.AutoSlots;
 		j["dynamic_mode"] = Settings.DynamicMode;
+		j["prefight_opener"] = Settings.PrefightOpener;
 		j["max_health"]   = Settings.MaxHealth;
 		j["burst_pct"]    = Settings.BurstPct;
 		j["learned_cd_rev"] = 4; // 4: stored without the alacrity factor, which is applied live
@@ -905,8 +908,9 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 	Engine.Lookahead     = Settings.Lookahead;
 	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f; // until boons are seen; then UpdateBoonsLocked decides
 	Engine.SkipRecharging = Settings.SkipRecharging;
-	if (Engine.DynamicWanted != Settings.DynamicMode)
+	if (Engine.DynamicWanted != Settings.DynamicMode || Engine.PrefightOpener != Settings.PrefightOpener)
 	{
+		Engine.PrefightOpener = Settings.PrefightOpener;
 		Engine.DynamicWanted = Settings.DynamicMode;
 		Engine.Reset(); // the two modes count steps differently
 	}
@@ -1764,11 +1768,10 @@ static void RenderOverlay()
 				std::string     list;
 				for (int w : owed)
 				{
-					const rc::Skill& ws   = rot->Skills[prev->With[w]];
-					const char*      wkey = KeyLabelForSlot(ws.Slot);
-					list += std::string(list.empty() ? "" : " + ") + (wkey[0] ? std::string("[") + wkey + "] " : "") + ws.Name;
+					const char* wkey = KeyLabelForSlot(rot->Skills[prev->With[w]].Slot);
+					list += std::string(list.empty() ? "" : "  ") + (wkey[0] ? wkey : rot->Skills[prev->With[w]].Name.c_str());
 				}
-				ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(SetColor("instant", 1.0f)), "Also press now: %s", list.c_str());
+				ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(SetColor("instant", 1.0f)), "Also press: %s", list.c_str());
 			}
 
 			std::string title    = skill.Name;
@@ -1783,15 +1786,7 @@ static void RenderOverlay()
 			else        { ImGui::TextUnformatted(title.c_str()); }
 			ImGui::PopStyleColor();
 
-			std::string extra;
-			for (size_t w = 0; w < current->With.size(); w++)
-			{
-				if (Engine.Remaining(current->With[w], now) > 1.0f) { continue; } // recharging
-				const rc::Skill& ws   = rot->Skills[current->With[w]];
-				const char*      wkey = KeyLabelForSlot(ws.Slot);
-				extra += std::string(extra.empty() ? "+ " : " + ") + (wkey[0] ? std::string("[") + wkey + "] " : "") + ws.Name;
-			}
-			if (!extra.empty()) { ImGui::TextUnformatted(extra.c_str()); }
+			// The instants are not spelled out here: their tiles, with key labels, are right above.
 			if (!current->Note.empty()) { ImGui::TextDisabled("%s", current->Note.c_str()); }
 		}
 
@@ -1860,8 +1855,7 @@ static void RenderOverlay()
 
 		if (!Settings.Locked)
 		{
-			if (Engine.IsDynamic()) { ImGui::TextDisabled("Dynamic mode - %s", rot->SetName(Engine.DynamicState()).c_str()); }
-			ImGui::TextDisabled("Drag to move - lock it in the addon options");
+			ImGui::TextDisabled("Drag to move - lock it in the options%s", Engine.IsDynamic() ? "  (dynamic mode)" : "");
 		}
 	}
 	ImGui::End();
@@ -2437,6 +2431,11 @@ static void OptionsGeneral(bool& aChanged)
 		const rc::Rotation* active = Engine.GetRotation();
 		if (active && active->HasDynamic())
 		{
+			if (Settings.DynamicMode && !active->DynStartWeapon.empty())
+			{
+				if (ImGui::Checkbox("Start by entering the Forge before the pull", &Settings.PrefightOpener)) { aChanged = true; ReselectRotation = true; }
+				HelpMarker("Off: a fight starts on your weapon skills.\nOn: the first tile is Enter Forge, to press before the pull with F1 and F2, as the benchmark guides open.\nEither way, if you enter the Forge first or start on a weapon, the overlay follows what you do.");
+			}
 			if (ImGui::Checkbox("Dynamic mode", &Settings.DynamicMode)) { aChanged = true; ReselectRotation = true; }
 			HelpMarker("On: at every moment the overlay shows the highest-priority skill that is ready, for the weapon or Forge you\nare in. It adapts when you skip something or a skill is recharging.\nOff: it follows the guide's fixed order step by step.\nReadiness is estimated from your own casts; the game does not report cooldowns.");
 		}

@@ -249,6 +249,7 @@ namespace rc
 		int   Lookahead     = 4;    // how many steps ahead a cast may match (resync after skipped steps)
 		float CooldownScale = 0.8f; // recharge factor right now: 0.8 with alacrity, 1.0 without
 		float CastScale     = 1.0f; // cast time factor right now: about 0.67 with quickness
+		bool  PrefightOpener = false; // start in the rotation's pre-fight stance (enter the Forge before the pull)
 		bool  SkipRecharging = true; // also move past required steps whose skill is estimated to be recharging
 		bool  DynamicWanted  = false; // use the rotation's priorities when it has them (the addon turns this on)
 

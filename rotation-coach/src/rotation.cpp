@@ -466,6 +466,8 @@ namespace rc
 	{
 		D.State  = Rot->DynStart;
 		D.Weapon = !Rot->DynStartWeapon.empty() ? Rot->DynStartWeapon : Rot->DynStart;
+		// Without the pre-fight opener a fight simply starts on the starting weapon.
+		if (!PrefightOpener && !IsWeaponSet(D.State) && Rot->Dyn.count(D.Weapon)) { D.State = D.Weapon; }
 		// starting in a kit (the Forge before the pull): come out onto the weapon actually in hand, if that is known
 		if (!IsWeaponSet(D.State) && IsWeaponSet(CurWeapon) && Rot->Dyn.count(CurWeapon)) { D.Weapon = CurWeapon; }
 		D.Since  = aNowMs;

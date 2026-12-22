@@ -44,7 +44,7 @@ int main(int argc, char** argv)
 		{
 			// dynamic mode: play 60 steps by always doing what it suggests; it must never run dry or get stuck on one skill
 			rc::Engine dyn;
-			dyn.DynamicWanted = true;
+			dyn.DynamicWanted = true; dyn.PrefightOpener = true;
 			dyn.SetRotation(&rot);
 			uint64_t now = 1000000;
 			dyn.SmartRestart(now, true);
@@ -444,7 +444,7 @@ int main(int argc, char** argv)
 		auto show = [&](const char* aTag, const rc::Engine& aEngine) { printf("%-30s [%s] %s\n", aTag, aEngine.DynamicState().c_str(), planned(aEngine, 12).c_str()); };
 
 		rc::Engine d;
-		d.DynamicWanted = true;
+		d.DynamicWanted = true; d.PrefightOpener = true;
 		d.SetRotation(&rot);
 		CHECK(d.IsDynamic());
 		uint64_t n = 20000000;
@@ -557,7 +557,7 @@ int main(int argc, char** argv)
 		int enter = -1;
 		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "enter") { enter = (int)i; } }
 		rc::Engine v;
-		v.DynamicWanted = true;
+		v.DynamicWanted = true; v.PrefightOpener = true;
 		v.SetRotation(&rot);
 		uint64_t n = 30000000;
 		v.SmartRestart(n, true);
@@ -579,7 +579,7 @@ int main(int argc, char** argv)
 	// --- found in a 0.5.2 play log ---------------------------------------------------------------------
 	{
 		rc::Engine z;
-		z.DynamicWanted = true;
+		z.DynamicWanted = true; z.PrefightOpener = true;
 		z.SetRotation(&rot);
 		uint64_t n = 40000000;
 		z.SmartRestart(n, true);
@@ -626,7 +626,7 @@ int main(int argc, char** argv)
 
 		// Opener as the guides have it: already in the Forge.
 		rc::Engine o;
-		o.DynamicWanted = true;
+		o.DynamicWanted = true; o.PrefightOpener = true;
 		o.SetRotation(&spear);
 		uint64_t n = 50000000;
 		o.SmartRestart(n, true);
@@ -639,7 +639,7 @@ int main(int argc, char** argv)
 
 		// A player who did not pre-enter and simply starts on spear is followed.
 		rc::Engine p2;
-		p2.DynamicWanted = true;
+		p2.DynamicWanted = true; p2.PrefightOpener = true;
 		p2.SetRotation(&spear);
 		p2.SmartRestart(n, true);
 		CHECK(p2.OnCombat(72978, n += 500) == rc::Match::Advanced);  // Gleaming Disc
@@ -669,7 +669,7 @@ int main(int argc, char** argv)
 		// A weave hold lapses by itself if the Leap never comes (target died, player stayed on spear).
 		{
 			rc::Engine h;
-			h.DynamicWanted = true;
+			h.DynamicWanted = true; h.PrefightOpener = true;
 			h.SetRotation(&spear);
 			uint64_t m = 60000000;
 			h.SmartRestart(m, true);
@@ -686,7 +686,7 @@ int main(int argc, char** argv)
 		// F4 pressed on greatsword when the overlay did not ask: still the short visit, not the long one.
 		{
 			rc::Engine g;
-			g.DynamicWanted = true;
+			g.DynamicWanted = true; g.PrefightOpener = true;
 			g.SetRotation(&spear);
 			uint64_t m = 70000000;
 			g.SmartRestart(m, true);
@@ -700,7 +700,7 @@ int main(int argc, char** argv)
 		// The player is on greatsword, not back on spear.
 		{
 			rc::Engine w;
-			w.DynamicWanted = true;
+			w.DynamicWanted = true; w.PrefightOpener = true;
 			w.SetRotation(&spear);
 			uint64_t m = 90000000;
 			w.SmartRestart(m, true);
@@ -744,7 +744,7 @@ int main(int argc, char** argv)
 	//     one second between uses
 	{
 		rc::Engine am;
-		am.DynamicWanted = true;
+		am.DynamicWanted = true; am.PrefightOpener = true;
 		am.SetRotation(&rot);
 		int piercing = -1;
 		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "piercing") { piercing = (int)i; } }
@@ -787,6 +787,16 @@ int main(int argc, char** argv)
 		float withAlacrity = c.Remaining(gs4, n + 2000);
 		c.CooldownScale = 1.0f;
 		CHECK(c.Remaining(gs4, n + 2000) > withAlacrity + 1.5f);
+	}
+
+	// --- without the pre-fight opener a fight starts on the weapon
+	{
+		rc::Engine s0;
+		s0.DynamicWanted = true;
+		s0.SetRotation(&rot);
+		s0.SmartRestart(96000000, true);
+		CHECK(s0.DynamicState() == "gs");
+		CHECK(Current(s0).Key == "gs4");
 	}
 
 	// --- display names for sets
