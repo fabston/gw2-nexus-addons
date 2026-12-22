@@ -371,7 +371,8 @@ static void LoadSettings()
 				}
 			}
 			Settings.AutoSlots = j.value("auto_slots", Settings.AutoSlots);
-			if (j.contains("learned_cd") && j["learned_cd"].is_object())
+			// recharge learned before 0.4.5 could come from the delayed duplicate feed: start over once
+			if (j.value("learned_cd_rev", 1) >= 2 && j.contains("learned_cd") && j["learned_cd"].is_object())
 			{
 				for (auto file = j["learned_cd"].begin(); file != j["learned_cd"].end(); ++file)
 				{
@@ -478,6 +479,7 @@ static void SaveSettings()
 			for (const auto& skill : file.second) { j["slot_override"][file.first][skill.first] = skill.second; }
 		}
 		j["auto_slots"] = Settings.AutoSlots;
+		j["learned_cd_rev"] = 2;
 		j["learned_cd"] = json::object();
 		for (const auto& file : Settings.LearnedCd)
 		{
@@ -1030,6 +1032,11 @@ static void SetDownLocked(bool aDown, const char* aSource)
 	if (!aDown) { Engine.SmartRestart(Now()); }
 }
 
+// The "area" feed repeats what the "local" feed already reported, about 2.6 seconds later. Counted twice, a cast
+// can advance the rotation a second time and teach a recharge of 2.6s. While the local feed is alive, hits from
+// the area feed are therefore ignored; it is still used for kills and state changes, which only it carries.
+static uint64_t ArcLocalAt = 0;
+
 static void OnArcEvent(void* aArgs, const char* aSource)
 {
 	EvCombatData* data = (EvCombatData*)aArgs;
@@ -1076,6 +1083,10 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 	if (!self) { return; }
 	ArcEventsSeen++;
 
+	bool area = strcmp(aSource, "arc-area") == 0;
+	if (!area) { ArcLocalAt = Now(); }
+	bool delayedCopy = area && ArcLocalAt && Now() - ArcLocalAt < 15000;
+
 	if (ev->IsActivation)
 	{
 		if (ev->IsActivation == ArcDPS::ACTV_START) { FeedCombat(aSource, "cast", ev->SkillID, data->skillname, false); }
@@ -1093,6 +1104,7 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		OnTargetKilled(aSource); // reported in place of a damage strike when the player's hit kills
 		return;
 	}
+	if (delayedCopy) { return; }
 	FeedCombat(aSource, "hit", ev->SkillID, data->skillname, false);
 }
 

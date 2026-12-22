@@ -78,8 +78,7 @@ int main(int argc, char** argv)
 	CHECK(e.IsWithDone(gs2Pos, 1));
 	CHECK(e.OnKey("f1", t += 100) != rc::Match::Instant);       // not twice
 
-	// --- opener: Daring Advance and Binding Blade are required, so F4 alone does not jump past them
-	CHECK(e.OnKey("f4", t += 500) == rc::Match::None);
+	// --- opener: Daring Advance and Binding Blade
 	CHECK(Current(e).Key == "daring");
 	CHECK(e.OnCombat(77198, t += 300) == rc::Match::Advanced);  // Daring Advance (second ID)
 	CHECK(e.OnCombat(9147, t += 600) == rc::Match::Advanced);   // Binding Blade
@@ -366,6 +365,35 @@ int main(int argc, char** argv)
 		// learned recharge can be saved and restored
 		h.SetLearnedCooldown(f1, 17.5f);
 		CHECK(h.LearnedCooldown(f1) == 17.5f && h.EffectiveCooldown(f1) == 17.5f);
+	}
+
+	// --- found in a real play log -------------------------------------------------------------------
+	{
+		// Forge entered without casting Greatsword 5 first: the F4 key is the only sign of Enter Forge,
+		// so it must still be recognised one step ahead.
+		rc::Engine a;
+		a.SetRotation(&rot);
+		uint64_t n = 13000000;
+		a.OnCombat(9146, n); a.OnCombat(9080, n += 1000); a.OnCombat(9081, n += 1000);
+		a.OnKey("elite", n += 2000);
+		CHECK(Current(a).Key == "gs5");
+		CHECK(a.OnKey("f4", n += 3000) == rc::Match::Advanced);
+		CHECK(Current(a).Key == "forge3");
+		CHECK(a.Stats().SkippedRequired == 1);
+
+		// Daring Advance is recharging, so its step is skipped after Whirling Wrath. Effulgent Stance, F1 and F2
+		// still belong to Whirling Wrath and must tick when pressed.
+		rc::Engine b;
+		b.SetRotation(&rot);
+		n = 14000000;
+		b.OnCombat(76687, n);                                       // Daring Advance used a moment ago
+		b.Reset();
+		b.OnCombat(9146, n += 20000); b.OnCombat(9080, n += 1000);
+		CHECK(b.OnCombat(9081, n += 1000) == rc::Match::Advanced);  // Whirling Wrath
+		CHECK(Current(b).Key == "gs5");                             // daring skipped
+		CHECK(b.OnKey("util3", n += 300) == rc::Match::Instant);    // Effulgent Stance (file default slot)
+		CHECK(b.OnKey("f1", n += 300) == rc::Match::Instant);
+		CHECK(b.OnKey("f2", n += 300) == rc::Match::Instant);
 	}
 
 	// --- display names for sets

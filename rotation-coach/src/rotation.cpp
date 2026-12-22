@@ -494,8 +494,9 @@ namespace rc
 
 	Match Engine::TickInstant(const std::vector<int>& aSkills, bool aKeyOnly, uint64_t aNowMs)
 	{
-		// current step first, then the one just finished, then the upcoming one (pressed early)
-		size_t candidates[3] = { Pos, Pos > 0 ? Pos - 1 : (size_t)-1, Pos + 1 };
+		// current step first, then the one the player really did last, then the upcoming one (pressed early).
+		// "Did last" is not always Pos - 1: steps that were skipped because they are recharging sit in between.
+		size_t candidates[3] = { Pos, PrevPos >= 0 ? (size_t)PrevPos : (size_t)-1, Pos + 1 };
 		for (size_t p : candidates)
 		{
 			if (p == (size_t)-1) { continue; }
@@ -592,8 +593,8 @@ namespace rc
 			}
 		}
 
-		// A key press is weaker evidence than a combat event (the skill may be on cooldown), so it may
-		// only complete the current step, or the first required step after a run of optional ones.
+		// Enter/Exit Forge and weapon swap produce no game event at all, so their key is the only sign of them.
+		// Like a cast, a key press may therefore match a step a little ahead when the player skips something.
 		for (size_t p = Pos; p <= Pos + (size_t)Lookahead; p++)
 		{
 			const Step* step = StepAt(p);
@@ -611,7 +612,6 @@ namespace rc
 				SettleSkips(aNowMs);
 				return Match::Advanced;
 			}
-			if (!step->Optional) { break; }
 		}
 
 		std::vector<int> skills;
