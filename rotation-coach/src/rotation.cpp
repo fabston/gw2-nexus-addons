@@ -69,6 +69,7 @@ namespace rc
 				s.Set      = j.value("set", std::string());
 				s.Icon     = j.value("icon", std::string());
 				s.DedupeMs = j.value("dedupe_ms", 800u);
+				s.Cooldown = j.value("cd", 0.0f);
 
 				std::string detect = j.value("detect", std::string("combat"));
 				s.DetectMode = detect == "key" ? Detect::Key : detect == "both" ? Detect::Both : Detect::Combat;
@@ -89,6 +90,27 @@ namespace rc
 			if (!ParseSteps(root.value("opener", json()), index, Opener, aError)) { return false; }
 			if (!ParseSteps(root.value("loop", json()), index, Loop, aError)) { return false; }
 			if (Opener.empty() && Loop.empty()) { aError = "rotation has no steps"; return false; }
+
+			if (root.contains("weapons"))
+			{
+				for (const json& w : root["weapons"]) { Weapons.push_back(w.get<std::string>()); }
+			}
+			if (root.contains("alerts") && root["alerts"].contains("low_health"))
+			{
+				const json& a = root["alerts"]["low_health"];
+				LowHealth.Enabled = true;
+				LowHealth.Below   = a.value("below", 40.0f);
+				LowHealth.Text    = a.value("text", std::string("Low health"));
+				if (a.contains("skills"))
+				{
+					for (const json& k : a["skills"])
+					{
+						auto it = index.find(k.get<std::string>());
+						if (it == index.end()) { aError = "alert uses unknown skill '" + k.get<std::string>() + "'"; return false; }
+						LowHealth.Skills.push_back(it->second);
+					}
+				}
+			}
 		}
 		catch (const std::exception& e)
 		{
@@ -109,6 +131,10 @@ namespace rc
 				for (uint32_t id : Rot->Skills[i].Ids) { IdToSkills[id].push_back((int)i); }
 			}
 		}
+		size_t count = Rot ? Rot->Skills.size() : 0;
+		LastSeen.assign(count, 0);
+		LastCast.assign(count, 0);
+		CurWeapon.clear();
 		Reset();
 	}
 
@@ -116,8 +142,100 @@ namespace rc
 	{
 		Pos = 0;
 		LastAdvance = 0;
+		Progressed = false;
 		WithDone.clear();
 		LastAccept.assign(Rot ? Rot->Skills.size() : 0, 0);
+	}
+
+	bool Engine::IsWeaponSet(const std::string& aSet) const
+	{
+		return Rot && std::find(Rot->Weapons.begin(), Rot->Weapons.end(), aSet) != Rot->Weapons.end();
+	}
+
+	bool Engine::IsSwap(int aSkill) const
+	{
+		const std::vector<uint32_t>& ids = Rot->Skills[aSkill].Ids;
+		return std::find(ids.begin(), ids.end(), ID_WEAPON_SWAP) != ids.end();
+	}
+
+	float Engine::Remaining(int aSkill, uint64_t aNowMs) const
+	{
+		if (!Rot || aSkill < 0 || (size_t)aSkill >= LastCast.size()) { return 0.0f; }
+		float cooldown = Rot->Skills[aSkill].Cooldown * CooldownScale;
+		if (cooldown <= 0.0f || !LastCast[aSkill]) { return 0.0f; }
+		float left = cooldown - (float)(aNowMs - LastCast[aSkill]) / 1000.0f;
+		return left > 0.0f ? left : 0.0f;
+	}
+
+	// Remembers when a skill was cast, for the cooldown estimate. Repeat events of one cast (extra hits,
+	// symbol ticks) arrive within the skill's dedupe window of each other and do not count as new casts.
+	void Engine::NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs)
+	{
+		for (int skill : aSkills)
+		{
+			if (!LastSeen[skill] || aNowMs - LastSeen[skill] > Rot->Skills[skill].DedupeMs) { LastCast[skill] = aNowMs; }
+			LastSeen[skill] = aNowMs;
+		}
+	}
+
+	void Engine::NoteWeapon(const Step& aDone)
+	{
+		if (IsSwap(aDone.Skill))
+		{
+			// the weapon now in hand is whatever the rotation uses next
+			for (size_t p = Pos; p < Pos + 8; p++)
+			{
+				const Step* step = StepAt(p);
+				if (!step) { break; }
+				if (IsWeaponSet(Rot->Skills[step->Skill].Set)) { CurWeapon = Rot->Skills[step->Skill].Set; return; }
+			}
+		}
+		else if (IsWeaponSet(Rot->Skills[aDone.Skill].Set)) { CurWeapon = Rot->Skills[aDone.Skill].Set; }
+	}
+
+	bool Engine::SettleSkips(uint64_t aNowMs)
+	{
+		bool moved = false;
+		for (int i = 0; i < 8; i++)
+		{
+			const Step* step = StepAt(Pos);
+			if (!step || !step->Optional || Remaining(step->Skill, aNowMs) < 0.75f) { break; }
+			Pos++;
+			moved = true;
+		}
+		return moved;
+	}
+
+	void Engine::SmartRestart(uint64_t aNowMs)
+	{
+		if (!Rot) { return; }
+		size_t pick = 0;
+
+		// The opener assumes everything is ready and that its first weapon is in hand.
+		bool openerOk = !Rot->Opener.empty() &&
+						(CurWeapon.empty() || !IsWeaponSet(Rot->Skills[Rot->Opener[0].Skill].Set) || Rot->Skills[Rot->Opener[0].Skill].Set == CurWeapon);
+		for (size_t i = 0; openerOk && i < Rot->Opener.size(); i++)
+		{
+			if (Remaining(Rot->Opener[i].Skill, aNowMs) > 2.0f) { openerOk = false; }
+		}
+
+		if (!openerOk && !Rot->Loop.empty())
+		{
+			// Otherwise start the loop at the block for the weapon in hand: its first step, or a step right after a swap.
+			size_t entry = 0;
+			for (size_t i = 0; i < Rot->Loop.size(); i++)
+			{
+				bool blockStart = i == 0 || IsSwap(Rot->Loop[i - 1].Skill);
+				if (blockStart && Rot->Skills[Rot->Loop[i].Skill].Set == CurWeapon) { entry = i; break; }
+			}
+			pick = Rot->Opener.size() + entry;
+		}
+
+		Pos = pick;
+		LastAdvance = aNowMs;
+		Progressed = false;
+		WithDone.clear();
+		SettleSkips(aNowMs);
 	}
 
 	const Step* Engine::StepAt(size_t aPosition) const
@@ -138,6 +256,7 @@ namespace rc
 	{
 		Pos = aNewPos;
 		LastAdvance = aNowMs;
+		Progressed = true;
 		// only the previous, current and next step's instants are ever shown
 		for (auto it = WithDone.begin(); it != WithDone.end();)
 		{
@@ -168,6 +287,7 @@ namespace rc
 				if (LastAccept[skill] && aNowMs - LastAccept[skill] < Rot->Skills[skill].DedupeMs) { return Match::Duplicate; }
 				WithDone[p] |= (1u << w);
 				LastAccept[skill] = aNowMs;
+				if (aKeyOnly) { NoteCast({ skill }, aNowMs); }
 				return Match::Instant;
 			}
 		}
@@ -181,6 +301,15 @@ namespace rc
 		if (it == IdToSkills.end()) { return Match::None; }
 		const std::vector<int>& skills = it->second;
 
+		// An unexpected weapon swap still changes which weapon is in hand.
+		if (aSkillId == ID_WEAPON_SWAP && Rot->Weapons.size() == 2 && !CurWeapon.empty())
+		{
+			bool justCounted = false;
+			for (int skill : skills) { justCounted |= LastAccept[skill] && aNowMs - LastAccept[skill] < Rot->Skills[skill].DedupeMs; }
+			if (!justCounted) { CurWeapon = CurWeapon == Rot->Weapons[0] ? Rot->Weapons[1] : Rot->Weapons[0]; }
+		}
+		NoteCast(skills, aNowMs);
+
 		for (int offset = 0; offset <= Lookahead; offset++)
 		{
 			const Step* step = StepAt(Pos + offset);
@@ -191,7 +320,10 @@ namespace rc
 			if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
 
 			LastAccept[step->Skill] = aNowMs;
+			Step done = *step;
 			AdvanceTo(Pos + offset + 1, aNowMs);
+			NoteWeapon(done);
+			SettleSkips(aNowMs);
 			return Match::Advanced;
 		}
 
@@ -213,7 +345,11 @@ namespace rc
 			{
 				if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
 				LastAccept[step->Skill] = aNowMs;
+				NoteCast({ step->Skill }, aNowMs);
+				Step done = *step;
 				AdvanceTo(p + 1, aNowMs);
+				NoteWeapon(done);
+				SettleSkips(aNowMs);
 				return Match::Advanced;
 			}
 			if (!step->Optional) { break; }

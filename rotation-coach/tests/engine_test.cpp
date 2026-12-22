@@ -5,6 +5,7 @@
 #include <string>
 
 #include "rotation.h"
+#include "gamebinds.h"
 
 static int Failures = 0;
 
@@ -29,6 +30,7 @@ int main(int argc, char** argv)
 
 	CHECK(rot.Profession == 1);
 	CHECK(rot.Specialization == 81);
+	CHECK(rot.Opener.size() == 31);
 	CHECK(rot.Loop.size() == 31);
 
 	rc::Engine e;
@@ -62,7 +64,12 @@ int main(int argc, char** argv)
 	CHECK(e.IsWithDone(gs2Pos, 1));
 	CHECK(e.OnKey("f1", t += 100) != rc::Match::Instant);       // not twice
 
-	// --- skipping optional steps: Daring Advance + Binding Blade not cast, F4 pressed -> Enter Forge done
+	// --- opener: Daring Advance and Binding Blade are required, so F4 alone does not jump past them
+	CHECK(e.OnKey("f4", t += 500) == rc::Match::None);
+	CHECK(Current(e).Key == "daring");
+	CHECK(e.OnCombat(77198, t += 300) == rc::Match::Advanced);  // Daring Advance (second ID)
+	CHECK(e.OnCombat(9147, t += 600) == rc::Match::Advanced);   // Binding Blade
+	CHECK(Current(e).Key == "enter");
 	CHECK(e.OnKey("f4", t += 500) == rc::Match::Advanced);
 	CHECK(Current(e).Key == "forge3");
 
@@ -120,6 +127,90 @@ int main(int argc, char** argv)
 	// --- a far-away skill does not match (outside the catch-up window)
 	CHECK(e.OnCombat(9124, t += 500) == rc::Match::None);       // Banish while on greatsword
 	CHECK(e.Position() == 0);
+
+	// --- in the loop the long-cooldown steps are optional: F4 skips straight past them to Enter Forge
+	t += 120000; // long enough that every tracked cooldown has finished
+	for (int i = 0; i < 31; i++) { e.Skip(t); }
+	CHECK(e.Position() == 31);
+	CHECK(Current(e).Key == "gs4");
+	CHECK(e.OnCombat(9146, t += 9000) == rc::Match::Advanced);
+	CHECK(e.OnCombat(9080, t += 600) == rc::Match::Advanced);
+	CHECK(e.OnCombat(9081, t += 3000) == rc::Match::Advanced);
+	CHECK(Current(e).Key == "daring");
+	CHECK(e.StepAt(e.Position())->Optional);
+	CHECK(e.OnKey("f4", t += 900) == rc::Match::Advanced);
+	CHECK(Current(e).Key == "forge3");
+
+	// --- cooldown estimates: an optional step is skipped while its skill recharges
+	{
+		rc::Engine s;
+		s.SetRotation(&rot);
+		uint64_t n = 500000;
+		for (int i = 0; i < 31; i++) { s.Skip(n); }                 // into the loop
+		CHECK(s.OnCombat(9146, n += 1000) == rc::Match::Advanced);  // gs4
+		CHECK(s.OnCombat(9080, n += 1000) == rc::Match::Advanced);  // gs3
+		CHECK(s.OnCombat(9081, n += 1000) == rc::Match::Advanced);  // gs2
+		CHECK(Current(s).Key == "daring");                          // ready -> offered
+		CHECK(s.OnCombat(76687, n += 1000) == rc::Match::Advanced); // Daring Advance, 60s base
+		int daring = s.StepAt(s.Position() - 1)->Skill;
+		CHECK(s.Remaining(daring, n + 10000) > 37.0f && s.Remaining(daring, n + 10000) < 39.0f); // 48s with alacrity
+		CHECK(s.Remaining(daring, n + 49000) == 0.0f);
+		CHECK(Current(s).Key == "gs5");
+		CHECK(s.OnCombat(9147, n += 1000) == rc::Match::Advanced);  // Binding Blade, 25s base -> 20s
+		CHECK(s.CurrentWeapon() == "gs");
+
+		// next time around, 15s later: Daring Advance and Binding Blade are both still recharging
+		for (int i = 0; i < 26; i++) { s.Skip(n); }
+		CHECK(s.Position() == 62);
+		CHECK(s.OnCombat(9146, n += 15000) == rc::Match::Advanced);
+		CHECK(s.OnCombat(9080, n += 1000) == rc::Match::Advanced);
+		CHECK(s.OnCombat(9081, n += 1000) == rc::Match::Advanced);
+		CHECK(Current(s).Key == "enter");                           // both optional steps skipped
+
+		// --- weapon tracking and smart restart
+		for (int i = 0; i < 9; i++) { s.Skip(n); }                  // ... up to the swap step
+		CHECK(Current(s).Key == "swap");
+		CHECK(s.OnKey("swap", n += 1000) == rc::Match::Advanced);
+		CHECK(s.CurrentWeapon() == "hammer");
+		CHECK(s.OnCombat(9194, n += 1000) == rc::Match::Advanced);  // Mighty Blow
+		CHECK(s.Started());
+
+		s.SmartRestart(n += 500);                                   // target died while on hammer
+		CHECK(Current(s).Key == "ham2");                            // restarts on the hammer block, not Greatsword 4
+		CHECK(s.Position() == 31 + 15);
+		CHECK(!s.Started());
+
+		CHECK(s.OnCombat(rc::ID_WEAPON_SWAP, n += 5000) == rc::Match::None); // swapped outside the rotation
+		CHECK(s.CurrentWeapon() == "gs");
+		s.SmartRestart(n += 500);
+		CHECK(s.Position() == 31);                                  // Greatsword block of the loop: elite still recharging
+		CHECK(Current(s).Key == "gs4");
+
+		s.SmartRestart(n += 120000);                                // everything ready again -> the full opener
+		CHECK(s.Position() == 0);
+	}
+
+	// --- alert definition
+	CHECK(rot.LowHealth.Enabled && rot.LowHealth.Below == 40.0f && rot.LowHealth.Skills.size() == 2);
+
+	// --- game keybind XML: primary bind, secondary fallback, modifiers, mouse, unbound
+	{
+		const char* xml =
+			"<InputBindings>\n"
+			" <action name=\"Weapon Skill 2\" id=\"19\" device=\"Keyboard\" button=\"50\" mod=\"0\" device2=\"None\" />\n"
+			" <action name=\"Utility Skill 1\" id=\"24\" device=\"Keyboard\" button=\"69\" mod=\"0\" device2=\"Mouse\" button2=\"3\" mod2=\"0\" />\n"
+			" <action name=\"Elite Skill\" id=\"27\" device=\"None\" device2=\"Keyboard\" button2=\"82\" mod2=\"1\" />\n"
+			" <action name=\"Swap Weapons\" id=\"17\" device=\"Mouse\" button=\"4\" mod=\"2\" />\n"
+			" <action name=\"Heal\" id=\"23\" device=\"None\" device2=\"None\" />\n"
+			"</InputBindings>\n";
+		std::map<int, rc::GameKey> binds = rc::ParseGameBinds(xml);
+		CHECK(binds.size() == 4);
+		CHECK(binds[19].Device == rc::GameKey::Keyboard && binds[19].Button == 50);
+		CHECK(binds[24].Device == rc::GameKey::Keyboard && binds[24].Button == 69);   // E, not the secondary mouse bind
+		CHECK(binds[27].Device == rc::GameKey::Keyboard && binds[27].Button == 82 && binds[27].Mod == 1);
+		CHECK(binds[17].Device == rc::GameKey::Mouse && binds[17].Button == 4 && binds[17].Mod == 2);
+		CHECK(binds.count(23) == 0);
+	}
 
 	// --- bad files are rejected with a message
 	rc::Rotation bad;

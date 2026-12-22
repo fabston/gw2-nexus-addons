@@ -4,6 +4,12 @@
   "profession": 1,
   "specialization": 81,
 
+  "weapons": ["gs", "hammer"],
+
+  "alerts": {
+    "low_health": { "below": 40, "text": "LOW HEALTH", "skills": ["heal", "f2"] }
+  },
+
   "_help": [
     "skills: one entry per button. 'ids' are the game skill IDs that count as 'you cast this'.",
     "  Add IDs you see in the addon's Event Log if a cast is not being recognised.",
@@ -12,14 +18,20 @@
     "  'dedupe_ms': ignore repeat events of this skill for this long (multi-hit skills).",
     "steps: 'skill' is the main cast. 'with' are instant skills you press during it.",
     "  'optional': true marks a step you skip when it is on cooldown / not needed.",
-    "The 'opener' runs once, then 'loop' repeats until you leave combat."
+    "  'cd': base recharge in seconds. Only set it where the number is reliable: optional steps with a 'cd'",
+    "  are skipped automatically while they recharge, and instants show a countdown.",
+    "weapons: which 'set' names are weapon sets, so a restart can begin on the weapon you are holding.",
+    "alerts.low_health: below this health percent the overlay flashes and suggests these skills.",
+    "The 'opener' runs once, then 'loop' repeats until you leave combat.",
+    "Here the opener is GuildJen's four-line example exactly. The loop is the same four lines, with the",
+    "long-cooldown skills (elite, Greatsword 5) and Forge 3 marked optional, as the guide's notes describe."
   ],
 
   "skills": {
     "gs2":       { "name": "Whirling Wrath",       "slot": "w2",    "set": "gs",     "ids": [9081],  "dedupe_ms": 2500, "icon": "374A9BB028E19F0B5D04622A33B36FA67E0EC938/103574.png" },
     "gs3":       { "name": "Leap of Faith",        "slot": "w3",    "set": "gs",     "ids": [9080],  "icon": "C6C1B00FD5191CB2AA311E2205A3D90D9907BB9E/103587.png" },
     "gs4":       { "name": "Symbol of Resolution", "slot": "w4",    "set": "gs",     "ids": [9146],  "dedupe_ms": 6000, "icon": "B9FC18E67D7FEE5B64F60AB7700E5706CCB51DA6/103660.png" },
-    "gs5":       { "name": "Binding Blade",        "slot": "w5",    "set": "gs",     "ids": [9147],  "dedupe_ms": 8000, "icon": "B975D6E5B32392524C034114E2A2201097BFDA35/103274.png" },
+    "gs5":       { "name": "Binding Blade",        "slot": "w5",    "set": "gs",     "cd": 25, "ids": [9147],  "dedupe_ms": 8000, "icon": "B975D6E5B32392524C034114E2A2201097BFDA35/103274.png" },
 
     "ham1a":     { "name": "Hammer Swing",         "slot": "w1",    "set": "hammer", "ids": [9159],  "icon": "CDDCE227F218D8F1AFD49F46C57991E49666D964/103159.png" },
     "ham1b":     { "name": "Hammer Bash",          "slot": "w1",    "set": "hammer", "ids": [9160],  "icon": "18AE09A5E9424FAA35EFA33BB903A1062ACEF354/103160.png" },
@@ -38,50 +50,94 @@
     "exit":      { "name": "Exit Radiant Forge",   "slot": "f4",    "set": "forge",  "ids": [76616], "detect": "both", "icon": "72EAE7EF5A1F5CBBD815618094F40A3D01A2FB11/3680146.png" },
     "swap":      { "name": "Weapon Swap",          "slot": "swap",  "set": "swap",   "ids": ["weapon_swap"], "detect": "both", "icon": "" },
 
-    "f1":        { "name": "Radiant Justice",      "slot": "f1",    "set": "instant", "ids": [78837], "detect": "both", "icon": "4AA777300AE7D0681907353CA69FBAFD7E649253/3713157.png" },
-    "f2":        { "name": "Radiant Resolve",      "slot": "f2",    "set": "instant", "ids": [78604, 78514], "detect": "both", "icon": "FA9E0C3E1024084F9E0F5505DAD826E242580C58/3713158.png" },
-    "f3":        { "name": "Radiant Courage",      "slot": "f3",    "set": "instant", "ids": [78358, 78770], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },
-    "effulgent": { "name": "Effulgent Stance",     "slot": "util3", "set": "instant", "ids": [76813], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
+    "heal":      { "name": "Litany of Wrath",      "slot": "heal",  "set": "instant", "cd": 20, "ids": [21664], "detect": "both", "icon": "77077EDEB2AF1F3D4062E6428000F44F77616ADE/699527.png" },
+
+    "f1":        { "name": "Radiant Justice",      "slot": "f1",    "set": "instant", "cd": 20, "ids": [78837], "detect": "both", "icon": "4AA777300AE7D0681907353CA69FBAFD7E649253/3713157.png" },
+    "f2":        { "name": "Radiant Resolve",      "slot": "f2",    "set": "instant", "cd": 30, "ids": [78604, 78514], "detect": "both", "icon": "FA9E0C3E1024084F9E0F5505DAD826E242580C58/3713158.png" },
+    "f3":        { "name": "Radiant Courage",      "slot": "f3",    "set": "instant", "cd": 45, "ids": [78358, 78770], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },
+    "effulgent": { "name": "Effulgent Stance",     "slot": "util3", "set": "instant", "cd": 20, "ids": [76813], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
     "piercing":  { "name": "Piercing Stance",      "slot": "util2", "set": "instant", "ids": [77078], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
-    "daring":    { "name": "Daring Advance",       "slot": "elite", "set": "instant", "ids": [76687, 77198], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" }
+    "daring":    { "name": "Daring Advance",       "slot": "elite", "set": "instant", "cd": 60, "ids": [76687, 77198], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" }
   },
 
-  "opener": [],
+  "_guildjen_full_rotation_example": [
+    "Greatsword 4 > 3 > 2 + Effulgent Stance + F1 + F2 > Daring Advance > 5 + F3 > Enter Forge",
+    "Forge 3 > 44 > 22 > Exit > Greatsword 2 > 4 > Swap",
+    "Hammer 2 > 4 > 2 > 3 > 111 > Enter Forge > Piercing Stance",
+    "Forge 3 > 44 > 22 > Exit Forge > Hammer 2 > Swap"
+  ],
+
+  "opener": [
+    {"skill": "gs4"},
+    {"skill": "gs3", "note": "Leap through the symbol for a light aura"},
+    {"skill": "gs2", "with": ["effulgent", "f1", "f2"], "note": "Press the instants during the spin"},
+    {"skill": "daring"},
+    {"skill": "gs5", "with": ["f3"]},
+    {"skill": "enter", "note": "Enter while a symbol is still up"},
+
+    {"skill": "forge3"},
+    {"skill": "forge4a"},
+    {"skill": "forge4b"},
+    {"skill": "forge2a"},
+    {"skill": "forge2b", "note": "Always finish the Forge on 2"},
+    {"skill": "exit"},
+    {"skill": "gs2"},
+    {"skill": "gs4"},
+    {"skill": "swap"},
+
+    {"skill": "ham2"},
+    {"skill": "ham4"},
+    {"skill": "ham2", "note": "Banish refreshed Mighty Blow"},
+    {"skill": "ham3"},
+    {"skill": "ham1a"},
+    {"skill": "ham1b"},
+    {"skill": "ham1c", "note": "Finish the chain for the symbol"},
+    {"skill": "enter", "with": ["piercing"], "note": "Piercing Stance right after entering"},
+
+    {"skill": "forge3"},
+    {"skill": "forge4a"},
+    {"skill": "forge4b"},
+    {"skill": "forge2a"},
+    {"skill": "forge2b", "note": "Always finish the Forge on 2"},
+    {"skill": "exit"},
+    {"skill": "ham2"},
+    {"skill": "swap"}
+  ],
 
   "loop": [
-    { "skill": "gs4" },
-    { "skill": "gs3", "note": "Leap through the symbol for a light aura" },
-    { "skill": "gs2", "with": ["effulgent", "f1", "f2"], "note": "Press the instants during the spin" },
-    { "skill": "daring", "optional": true, "note": "Elite - only when it is ready" },
-    { "skill": "gs5", "with": ["f3"], "optional": true, "note": "Only when it is ready" },
-    { "skill": "enter", "note": "Enter while a symbol is still up" },
+    {"skill": "gs4"},
+    {"skill": "gs3", "note": "Leap through the symbol for a light aura"},
+    {"skill": "gs2", "with": ["effulgent", "f1", "f2"], "note": "Press the instants during the spin"},
+    {"skill": "daring", "optional": true, "note": "Elite - only when it is ready"},
+    {"skill": "gs5", "with": ["f3"], "optional": true, "note": "Only when it is ready"},
+    {"skill": "enter", "note": "Enter while a symbol is still up"},
 
-    { "skill": "forge3", "optional": true, "note": "Skip if a long symbol is already down" },
-    { "skill": "forge4a" },
-    { "skill": "forge4b" },
-    { "skill": "forge2a" },
-    { "skill": "forge2b", "note": "Always finish the Forge on 2" },
-    { "skill": "exit" },
-    { "skill": "gs2" },
-    { "skill": "gs4" },
-    { "skill": "swap" },
+    {"skill": "forge3", "optional": true, "note": "Skip if a long symbol is already down"},
+    {"skill": "forge4a"},
+    {"skill": "forge4b"},
+    {"skill": "forge2a"},
+    {"skill": "forge2b", "note": "Always finish the Forge on 2"},
+    {"skill": "exit"},
+    {"skill": "gs2"},
+    {"skill": "gs4"},
+    {"skill": "swap"},
 
-    { "skill": "ham2" },
-    { "skill": "ham4" },
-    { "skill": "ham2", "note": "Banish refreshed Mighty Blow" },
-    { "skill": "ham3" },
-    { "skill": "ham1a" },
-    { "skill": "ham1b" },
-    { "skill": "ham1c", "note": "Finish the chain for the symbol" },
-    { "skill": "enter", "with": ["piercing"] },
+    {"skill": "ham2"},
+    {"skill": "ham4"},
+    {"skill": "ham2", "note": "Banish refreshed Mighty Blow"},
+    {"skill": "ham3"},
+    {"skill": "ham1a"},
+    {"skill": "ham1b"},
+    {"skill": "ham1c", "note": "Finish the chain for the symbol"},
+    {"skill": "enter", "with": ["piercing"], "note": "Piercing Stance right after entering"},
 
-    { "skill": "forge3", "optional": true, "note": "Skip - Hammer symbol is already down" },
-    { "skill": "forge4a" },
-    { "skill": "forge4b" },
-    { "skill": "forge2a" },
-    { "skill": "forge2b", "note": "Always finish the Forge on 2" },
-    { "skill": "exit" },
-    { "skill": "ham2" },
-    { "skill": "swap" }
+    {"skill": "forge3", "optional": true, "note": "Skip if a long symbol is already down"},
+    {"skill": "forge4a"},
+    {"skill": "forge4b"},
+    {"skill": "forge2a"},
+    {"skill": "forge2b", "note": "Always finish the Forge on 2"},
+    {"skill": "exit"},
+    {"skill": "ham2"},
+    {"skill": "swap"}
   ]
 }

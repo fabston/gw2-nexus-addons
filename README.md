@@ -1,4 +1,4 @@
-# Rotation Coach (Guild Wars 2 / Nexus addon)
+# Fabston Rotation Coach (Guild Wars 2 / Nexus addon)
 
 An overlay that shows which skill to press next and follows along as you cast.
 Ships with one rotation: **Power Luminary DPS** from <https://guildjen.com/power-luminary-dps-build/>.
@@ -11,7 +11,7 @@ It only displays information. It never presses keys or sends input to the game.
 2. Install **ArcDPS** and, from the Nexus addon library, **ArcDPS Integration**. This is how the addon learns what you cast.
    Optional: the **RealTime API** addon gives a second source of cast events.
 3. Download `RotationCoach.dll` from the [latest release](https://github.com/fabston/gw2-nexus-addons/releases/latest) and copy it into `<Guild Wars 2>/addons/`.
-4. In game, open Nexus, go to Addons and load **Rotation Coach**.
+4. In game, open Nexus, go to Addons and load **Fabston Rotation Coach**.
 
 ## Use
 
@@ -20,14 +20,24 @@ It only displays information. It never presses keys or sends input to the game.
 - A `?` on an icon means "only if it is ready" (for example the elite).
 - Border colours: blue = Greatsword, orange = Hammer, yellow = Radiant Forge, purple = instants.
 - The rotation restarts a few seconds after you leave combat.
-- Set your own skill keys in the options so the labels on the icons match your keyboard.
+- Skill keys are read from your Guild Wars 2 key binds. Export them once in game: Options (F11) > Control Options > Export.
+  The addon reads the newest export when it loads; **Read keys now** in the options re-reads it. You can also type keys by hand.
+- The first pass through the rotation is GuildJen's four-line example exactly. After that it repeats, with the elite,
+  Greatsword 5 and Forge 3 marked `?` because they are not always ready or needed.
+- **Smart help** (options tab):
+  - Cooldowns are estimated from when you cast. Optional steps drop out while their skill recharges, and instants show a countdown.
+  - When your target dies the rotation restarts at once, on the weapon you are holding, without the skills still recharging.
+  - Low health makes the overlay flash red and suggests your heal. Being downed pauses the rotation.
+  - The game does not give addons real cooldowns or enemy break bars, so cooldowns are estimates and there is no break bar prompt.
+- **Open build guide** (General tab) opens the build page the rotation is based on.
 - Nexus keybinds (unbound by default): toggle overlay, lock, restart rotation, skip step, step back.
 
 ## If a cast is not recognised
 
-Open **Event log** from the addon options and cast the skill. Each row shows the skill ID the game reported.
+Open **Event log** (Advanced tab of the addon options) and cast the skill. Each row shows the skill ID the game reported.
 If the Result column shows `-`, add that ID to the skill's `"ids"` list in
 `<Guild Wars 2>/addons/RotationCoach/rotations/power_luminary.json` and press **Reload rotation files**.
+The log also shows health updates, kills and downed state as the addon sees them.
 
 ## Change or add rotations
 

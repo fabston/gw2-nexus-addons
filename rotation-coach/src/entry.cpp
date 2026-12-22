@@ -7,6 +7,8 @@
 //   3. The player's own key presses, for skills that leave no combat event
 
 #include <windows.h>
+#include <shlobj.h>
+#include <shellapi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -29,12 +31,13 @@
 #include "nlohmann/json.hpp"
 
 #include "rotation.h"
+#include "gamebinds.h"
 #include "default_rotation.inc" // generated: kDefaultRotation[]
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
 
-#define ADDON_NAME "Rotation Coach"
+#define ADDON_NAME "Fabston Rotation Coach"
 #define ADDON_DIR  "RotationCoach"
 #define LOG_CH     "RotationCoach"
 
@@ -82,12 +85,18 @@ struct Settings_t
 	bool        ShowText         = true;
 	bool        ShowKeys         = true;
 	bool        KeyAdvance       = true;
+	bool        AutoKeys         = true;  // read skill keys from the game's bind files
+	bool        RestartOnKill    = true;  // new target: restart on the best step right away
+	bool        AssumeAlacrity   = true;  // cooldown estimates use 80% of the base recharge
+	bool        LowHealthAlert   = true;
+	int         LowHealthPct     = 0;     // 0 = use the rotation file's threshold
 	bool        LogBuffs         = false;
 	float       Scale            = 1.0f;
 	float       BackgroundAlpha  = 0.35f;
 	int         Upcoming         = 4;
 	int         Lookahead        = 4;
 	float       ResetDelay       = 4.0f;
+	uint64_t    DefaultRotationHash = 0; // fingerprint of the built-in rotation file last written to disk
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
 };
@@ -101,6 +110,13 @@ struct KeyBind_t
 	bool Shift = false, Ctrl = false, Alt = false;
 };
 static KeyBind_t ParsedKeys[kSlotCount];
+
+// Keys read from the game's bind files. While a slot's label is still the imported text, the imported key
+// is used as-is: it can be a key the text parser cannot express (non-US layouts, numpad, ...).
+static KeyBind_t   ImportedKeys[kSlotCount];
+static char        ImportedLabels[kSlotCount][32];
+static std::string KeySource;                      // file the keys were last read from
+static const int   kSlotGameBind[kSlotCount] = { 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 17 };
 
 struct LogEntry
 {
@@ -122,6 +138,14 @@ static std::deque<LogEntry>      EventLog;
 static uint64_t                  ArcEventsSeen  = 0;
 static uint64_t                  RtEventsSeen   = 0;
 static uint32_t                  RtSelfId       = 0;
+
+// Live state for alerts and smart restarts (guarded by Mutex).
+static float                     SelfHealth     = -1.0f; // percent; -1 = the game never reported it
+static bool                      SelfDown       = false;
+static uint32_t                  RtTarget       = 0;     // enemy the player last damaged (RealTime API id)
+static uint64_t                  LastKillMs     = 0;
+static RTAPI::RealTimeData*      RtData         = nullptr;
+static uint64_t                  RtDataTriedAt  = 0;
 static std::map<uint32_t, std::string> RtSkillNames;
 
 static std::vector<std::string>  LoadErrors;
@@ -205,7 +229,11 @@ static KeyBind_t ParseKey(const char* aText)
 
 static void ReparseKeys()
 {
-	for (int i = 0; i < kSlotCount; i++) { ParsedKeys[i] = ParseKey(Settings.Keys[i]); }
+	for (int i = 0; i < kSlotCount; i++)
+	{
+		bool imported = ImportedLabels[i][0] && strcmp(ImportedLabels[i], Settings.Keys[i]) == 0;
+		ParsedKeys[i] = imported ? ImportedKeys[i] : ParseKey(Settings.Keys[i]);
+	}
 }
 
 static const char* KeyLabelForSlot(const std::string& aSlot)
@@ -248,6 +276,11 @@ static void LoadSettings()
 			Settings.ShowText         = j.value("show_text", Settings.ShowText);
 			Settings.ShowKeys         = j.value("show_keys", Settings.ShowKeys);
 			Settings.KeyAdvance       = j.value("key_advance", Settings.KeyAdvance);
+			Settings.AutoKeys         = j.value("keys_auto", Settings.AutoKeys);
+			Settings.RestartOnKill    = j.value("restart_on_kill", Settings.RestartOnKill);
+			Settings.AssumeAlacrity   = j.value("assume_alacrity", Settings.AssumeAlacrity);
+			Settings.LowHealthAlert   = j.value("low_health_alert", Settings.LowHealthAlert);
+			Settings.LowHealthPct     = std::clamp(j.value("low_health_pct", Settings.LowHealthPct), 0, 90);
 			Settings.LogBuffs         = j.value("log_buffs", Settings.LogBuffs);
 			Settings.Scale            = j.value("scale", Settings.Scale);
 			Settings.BackgroundAlpha  = j.value("background_alpha", Settings.BackgroundAlpha);
@@ -255,6 +288,7 @@ static void LoadSettings()
 			Settings.Lookahead        = j.value("lookahead", Settings.Lookahead);
 			Settings.ResetDelay       = j.value("reset_delay", Settings.ResetDelay);
 			Settings.RotationFile     = j.value("rotation_file", Settings.RotationFile);
+			Settings.DefaultRotationHash = strtoull(j.value("default_rotation_hash", std::string("0")).c_str(), nullptr, 16);
 			if (j.contains("keys") && j["keys"].is_object())
 			{
 				for (int i = 0; i < kSlotCount; i++)
@@ -263,6 +297,20 @@ static void LoadSettings()
 					snprintf(Settings.Keys[i], sizeof(Settings.Keys[i]), "%s", key.c_str());
 				}
 			}
+			if (j.contains("keys_imported") && j["keys_imported"].is_object())
+			{
+				for (int i = 0; i < kSlotCount; i++)
+				{
+					if (!j["keys_imported"].contains(kSlots[i])) { continue; }
+					const json& k = j["keys_imported"][kSlots[i]];
+					snprintf(ImportedLabels[i], sizeof(ImportedLabels[i]), "%s", k.value("label", std::string()).c_str());
+					ImportedKeys[i].Vk    = k.value("vk", 0u);
+					ImportedKeys[i].Shift = k.value("shift", false);
+					ImportedKeys[i].Ctrl  = k.value("ctrl", false);
+					ImportedKeys[i].Alt   = k.value("alt", false);
+				}
+			}
+			KeySource = j.value("keys_source", std::string());
 		}
 	}
 	catch (const std::exception& e)
@@ -288,6 +336,12 @@ static void SaveSettings()
 		j["show_text"]          = Settings.ShowText;
 		j["show_keys"]          = Settings.ShowKeys;
 		j["key_advance"]        = Settings.KeyAdvance;
+		j["keys_auto"]          = Settings.AutoKeys;
+		j["restart_on_kill"]    = Settings.RestartOnKill;
+		j["assume_alacrity"]    = Settings.AssumeAlacrity;
+		j["low_health_alert"]   = Settings.LowHealthAlert;
+		j["low_health_pct"]     = Settings.LowHealthPct;
+		j["keys_source"]        = KeySource;
 		j["log_buffs"]          = Settings.LogBuffs;
 		j["scale"]              = Settings.Scale;
 		j["background_alpha"]   = Settings.BackgroundAlpha;
@@ -295,7 +349,20 @@ static void SaveSettings()
 		j["lookahead"]          = Settings.Lookahead;
 		j["reset_delay"]        = Settings.ResetDelay;
 		j["rotation_file"]      = Settings.RotationFile;
-		for (int i = 0; i < kSlotCount; i++) { j["keys"][kSlots[i]] = Settings.Keys[i]; }
+		{
+			char hash[24];
+			snprintf(hash, sizeof(hash), "%llx", (unsigned long long)Settings.DefaultRotationHash);
+			j["default_rotation_hash"] = hash;
+		}
+		for (int i = 0; i < kSlotCount; i++)
+		{
+			j["keys"][kSlots[i]] = Settings.Keys[i];
+			if (ImportedLabels[i][0])
+			{
+				j["keys_imported"][kSlots[i]] = { { "label", ImportedLabels[i] }, { "vk", ImportedKeys[i].Vk }, { "shift", ImportedKeys[i].Shift },
+												  { "ctrl", ImportedKeys[i].Ctrl }, { "alt", ImportedKeys[i].Alt } };
+			}
+		}
 
 		std::error_code ec;
 		fs::create_directories(AddonDir(), ec);
@@ -316,17 +383,196 @@ static void MarkDirty()
 }
 
 ///----------------------------------------------------------------------------------------------------
+/// Reading the player's skill keys from the game
+///----------------------------------------------------------------------------------------------------
+// The game writes key codes by physical key position. These are the hardware scan codes of the keys whose
+// printed character depends on the keyboard layout (index = game key code).
+static UINT LayoutKeyScanCode(int aGameCode)
+{
+	static const UINT letters[26] = { 0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+									  0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C };
+	static const UINT digits[10]  = { 0x0B, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A };
+	if (aGameCode >= 65 && aGameCode <= 90) { return letters[aGameCode - 65]; }
+	if (aGameCode >= 48 && aGameCode <= 57) { return digits[aGameCode - 48]; }
+	switch (aGameCode)
+	{
+		case 3:   return 0x28; // quote
+		case 4:   return 0x2B; // hash
+		case 6:   return 0x33; // comma
+		case 7:   return 0x0C; // minus
+		case 8:   return 0x0D; // equals
+		case 10:  return 0x1A; // [
+		case 12:  return 0x34; // period
+		case 13:  return 0x1B; // ]
+		case 14:  return 0x27; // semicolon
+		case 15:  return 0x35; // slash
+		case 17:  return 0x29; // tilde / backtick
+		case 111: return 0x56; // backslash
+		default:  return 0;
+	}
+}
+
+static bool GameKeyToBind(const rc::GameKey& aKey, KeyBind_t& aBind, std::string& aLabel)
+{
+	aBind = KeyBind_t{};
+	aBind.Shift = (aKey.Mod & 1) != 0;
+	aBind.Ctrl  = (aKey.Mod & 2) != 0;
+	aBind.Alt   = (aKey.Mod & 4) != 0;
+
+	std::string name;
+	if (aKey.Device == rc::GameKey::Mouse)
+	{
+		switch (aKey.Button)
+		{
+			case 0:  aBind.Vk = VK_LBUTTON;  name = "LMB";    break;
+			case 1:  aBind.Vk = VK_MBUTTON;  name = "MMB";    break;
+			case 2:  aBind.Vk = VK_RBUTTON;  name = "RMB";    break;
+			case 3:  aBind.Vk = VK_XBUTTON1; name = "Mouse4"; break;
+			case 4:  aBind.Vk = VK_XBUTTON2; name = "Mouse5"; break;
+			default: name = "Mouse" + std::to_string(aKey.Button + 1); break; // shown, but cannot be watched
+		}
+	}
+	else if (aKey.Device == rc::GameKey::Keyboard)
+	{
+		static const struct { int Code; UINT Vk; const char* Name; } named[] = {
+			{ 5, VK_CAPITAL, "Caps" }, { 9, VK_ESCAPE, "Esc" }, { 11, VK_NUMLOCK, "NumLock" }, { 16, VK_SNAPSHOT, "Print" },
+			{ 18, VK_BACK, "Backspace" }, { 19, VK_DELETE, "Delete" }, { 20, VK_RETURN, "Enter" }, { 21, VK_SPACE, "Space" },
+			{ 22, VK_TAB, "Tab" }, { 23, VK_END, "End" }, { 24, VK_HOME, "Home" }, { 25, VK_INSERT, "Insert" },
+			{ 26, VK_NEXT, "PgDn" }, { 27, VK_PRIOR, "PgUp" }, { 28, VK_DOWN, "Down" }, { 29, VK_LEFT, "Left" },
+			{ 30, VK_RIGHT, "Right" }, { 31, VK_UP, "Up" }, { 91, VK_ADD, "Num+" }, { 92, VK_DECIMAL, "Num." },
+			{ 93, VK_DIVIDE, "Num/" }, { 94, VK_MULTIPLY, "Num*" }, { 105, VK_RETURN, "NumEnter" }, { 106, VK_SUBTRACT, "Num-" },
+		};
+		int code = aKey.Button;
+		for (const auto& n : named)
+		{
+			if (n.Code == code) { aBind.Vk = n.Vk; name = n.Name; break; }
+		}
+		if (name.empty() && code >= 32 && code <= 43)  { aBind.Vk = VK_F1 + (code - 32); name = "F" + std::to_string(code - 31); }
+		if (name.empty() && code >= 95 && code <= 104) { aBind.Vk = VK_NUMPAD0 + (code - 95); name = "Num" + std::to_string(code - 95); }
+		if (name.empty())
+		{
+			UINT scan = LayoutKeyScanCode(code);
+			if (!scan) { return false; } // modifier keys and anything unknown
+			UINT vk = MapVirtualKeyW(scan, MAPVK_VSC_TO_VK);
+			if (!vk)
+			{
+				// no layout information: fall back to the US position
+				if (code >= 48 && code <= 90) { vk = (UINT)code; } else { return false; }
+			}
+			aBind.Vk = vk;
+
+			if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) { name = std::string(1, (char)vk); }
+			else
+			{
+				wchar_t ch = (wchar_t)(MapVirtualKeyW(vk, MAPVK_VK_TO_CHAR) & 0xFFFF);
+				char    utf8[8]{};
+				if (ch > 32 && WideCharToMultiByte(CP_UTF8, 0, &ch, 1, utf8, sizeof(utf8) - 1, nullptr, nullptr) > 0) { name = utf8; }
+				else { name = "Key" + std::to_string(code); }
+			}
+		}
+	}
+	else { return false; }
+
+	aLabel = std::string(aBind.Shift ? "Shift+" : "") + (aBind.Ctrl ? "Ctrl+" : "") + (aBind.Alt ? "Alt+" : "") + name;
+	return true;
+}
+
+// Reads the skill keys from the newest keybind file the game exported, or from the copy Nexus keeps.
+// Returns false (and changes nothing) if no file with skill binds is found.
+static bool ImportGameKeys()
+{
+	std::vector<fs::path> candidates;
+	std::error_code ec;
+
+	wchar_t documents[MAX_PATH]{};
+	if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, documents)))
+	{
+		std::vector<std::pair<fs::file_time_type, fs::path>> exports;
+		for (const auto& entry : fs::directory_iterator(fs::path(documents) / "Guild Wars 2" / "InputBinds", ec))
+		{
+			if (entry.path().extension() == ".xml") { exports.emplace_back(entry.last_write_time(ec), entry.path()); }
+		}
+		std::sort(exports.begin(), exports.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+		for (const auto& e : exports) { candidates.push_back(e.second); }
+	}
+	if (APIDefs)
+	{
+		const char* nexusDir = APIDefs->Paths_GetAddonDirectory("Nexus");
+		if (nexusDir) { candidates.push_back(fs::path(nexusDir) / "GameBinds.xml"); }
+	}
+
+	for (const fs::path& path : candidates)
+	{
+		std::ifstream in(path, std::ios::binary);
+		if (!in) { continue; }
+		std::stringstream buffer;
+		buffer << in.rdbuf();
+		std::map<int, rc::GameKey> binds = rc::ParseGameBinds(buffer.str());
+
+		int found = 0;
+		for (int i = 0; i < kSlotCount; i++)
+		{
+			auto it = binds.find(kSlotGameBind[i]);
+			if (it == binds.end()) { continue; }
+			KeyBind_t   bind;
+			std::string label;
+			if (!GameKeyToBind(it->second, bind, label)) { continue; }
+
+			snprintf(Settings.Keys[i], sizeof(Settings.Keys[i]), "%s", label.c_str());
+			snprintf(ImportedLabels[i], sizeof(ImportedLabels[i]), "%s", label.c_str());
+			ImportedKeys[i] = bind;
+			found++;
+		}
+		if (!found) { continue; }
+
+		KeySource = path.string();
+		ReparseKeys();
+		Log(LOGL_INFO, "Read " + std::to_string(found) + " skill key(s) from " + KeySource);
+		return true;
+	}
+	return false;
+}
+
+///----------------------------------------------------------------------------------------------------
 /// Rotations
 ///----------------------------------------------------------------------------------------------------
+static uint64_t Fnv1a(const char* aData, size_t aSize)
+{
+	uint64_t h = 0xcbf29ce484222325ull;
+	for (size_t i = 0; i < aSize; i++) { h = (h ^ (uint8_t)aData[i]) * 0x100000001b3ull; }
+	return h;
+}
+
+// Writes the built-in Luminary rotation to the addon folder. Without aOverwrite it only replaces a file that
+// is missing or is still an untouched copy of an older built-in version, so the player's own edits are kept.
 static void WriteDefaultRotation(bool aOverwrite)
 {
+	static const uint64_t kShippedBefore[] = { 0x19e0cf784f152f0dull /* v0.1.0 */ };
+
 	std::error_code ec;
 	fs::path dir = AddonDir() / "rotations";
 	fs::create_directories(dir, ec);
 	fs::path file = dir / "power_luminary.json";
-	if (!aOverwrite && fs::exists(file, ec)) { return; }
+	uint64_t builtIn = Fnv1a((const char*)kDefaultRotation, sizeof(kDefaultRotation));
+
+	if (!aOverwrite && fs::exists(file, ec))
+	{
+		std::ifstream in(file, std::ios::binary);
+		std::stringstream buffer;
+		buffer << in.rdbuf();
+		std::string onDisk = buffer.str();
+		uint64_t    current = Fnv1a(onDisk.data(), onDisk.size());
+
+		if (current == builtIn) { return; }
+		bool untouched = current == Settings.DefaultRotationHash;
+		for (uint64_t old : kShippedBefore) { untouched |= current == old; }
+		if (!untouched) { return; } // edited by the player
+	}
+
 	std::ofstream out(file, std::ios::binary | std::ios::trunc);
 	out.write((const char*)kDefaultRotation, sizeof(kDefaultRotation));
+	Settings.DefaultRotationHash = builtIn;
+	MarkDirty();
 }
 
 // Caller must hold Mutex.
@@ -391,7 +637,8 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 		ActiveRotation = pick;
 		Engine.SetRotation(pick >= 0 ? &Rotations[pick] : nullptr);
 	}
-	Engine.Lookahead = Settings.Lookahead;
+	Engine.Lookahead     = Settings.Lookahead;
+	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f;
 }
 
 ///----------------------------------------------------------------------------------------------------
@@ -402,10 +649,12 @@ static void PushLog(const char* aSource, const char* aKind, uint32_t aId, const 
 	if (!EventLog.empty())
 	{
 		LogEntry& last = EventLog.back();
-		if (last.Id == aId && last.Source == aSource && last.Kind == aKind && last.Result == aResult)
+		bool sameRow = aId != 0 || strcmp(aKind, "health") == 0 || last.Name == (aName ? aName : "");
+		if (sameRow && last.Id == aId && strcmp(last.Source, aSource) == 0 && strcmp(last.Kind, aKind) == 0 && last.Result == aResult)
 		{
 			last.Count++;
 			last.Time = Now();
+			if (aName) { last.Name = aName; }
 			return;
 		}
 	}
@@ -421,18 +670,78 @@ static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, con
 	PushLog(aSource, aKind, aId, aName, result);
 }
 
+// Caller must hold Mutex.
+static void LogStateLocked(const char* aSource, const char* aKind, const std::string& aText)
+{
+	PushLog(aSource, aKind, 0, aText.c_str(), rc::Match::None);
+}
+
+// The enemy the player was fighting died: start over on the best step for a fresh target.
+static void OnTargetKilled(const char* aSource)
+{
+	std::lock_guard<std::mutex> lock(Mutex);
+	uint64_t now = Now();
+	if (now - LastKillMs < 500) { return; } // both event sources may report the same kill
+	LastKillMs = now;
+	LogStateLocked(aSource, "state", "Target killed");
+	if (Settings.RestartOnKill && Engine.Started()) { Engine.SmartRestart(now); }
+}
+
+// Caller must hold Mutex.
+static void SetDownLocked(bool aDown, const char* aSource)
+{
+	if (aDown == SelfDown) { return; }
+	SelfDown = aDown;
+	LogStateLocked(aSource, "state", aDown ? "Downed" : "Back up");
+	if (!aDown) { Engine.SmartRestart(Now()); }
+}
+
 static void OnArcEvent(void* aArgs, const char* aSource)
 {
 	EvCombatData* data = (EvCombatData*)aArgs;
-	if (!data || !data->ev || !data->src || !data->src->IsSelf) { return; }
+	if (!data || !data->ev) { return; }
 	ArcDPS::CombatEvent* ev = data->ev;
-	ArcEventsSeen++;
+	bool self = data->src && data->src->IsSelf;
 
 	if (ev->IsStatechange)
 	{
-		if (ev->IsStatechange == ArcDPS::CBTS_WEAPSWAP) { FeedCombat(aSource, "swap", rc::ID_WEAPON_SWAP, "Weapon Swap", false); }
+		if (!self) { return; }
+		switch (ev->IsStatechange)
+		{
+			case ArcDPS::CBTS_WEAPSWAP:
+				FeedCombat(aSource, "swap", rc::ID_WEAPON_SWAP, "Weapon Swap", false);
+				break;
+			case ArcDPS::CBTS_HEALTHPCTUPDATE:
+			{
+				std::lock_guard<std::mutex> lock(Mutex);
+				SelfHealth = std::clamp((float)ev->DestinationAgent / 100.0f, 0.0f, 100.0f); // sent as percent * 100
+				char text[32];
+				snprintf(text, sizeof(text), "Health %.0f%%", SelfHealth);
+				LogStateLocked(aSource, "health", text);
+				break;
+			}
+			case ArcDPS::CBTS_CHANGEDOWN:
+			case ArcDPS::CBTS_CHANGEDEAD:
+			{
+				std::lock_guard<std::mutex> lock(Mutex);
+				SetDownLocked(true, aSource);
+				break;
+			}
+			case ArcDPS::CBTS_CHANGEUP:
+			{
+				std::lock_guard<std::mutex> lock(Mutex);
+				SetDownLocked(false, aSource);
+				break;
+			}
+			default:
+				break;
+		}
 		return;
 	}
+
+	if (!self) { return; }
+	ArcEventsSeen++;
+
 	if (ev->IsActivation)
 	{
 		if (ev->IsActivation == ArcDPS::ACTV_START) { FeedCombat(aSource, "cast", ev->SkillID, data->skillname, false); }
@@ -443,6 +752,11 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 	{
 		if (ev->BuffDamage) { return; } // condition tick
 		FeedCombat(aSource, "buff", ev->SkillID, data->skillname, true);
+		return;
+	}
+	if (ev->Result == ArcDPS::CBTR_KILLINGBLOW)
+	{
+		OnTargetKilled(aSource); // reported in place of a damage strike when the player's hit kills
 		return;
 	}
 	FeedCombat(aSource, "hit", ev->SkillID, data->skillname, false);
@@ -490,6 +804,27 @@ static void OnRtSkillBegin(void* aArgs)
 		if (it != RtSkillNames.end()) { name = it->second; }
 	}
 	FeedCombat("rtapi", "cast", ev->SkillID, name.c_str(), false);
+}
+
+static void OnRtHealth(void* aArgs)
+{
+	RTAPI::CombatHealthEvent* ev = (RTAPI::CombatHealthEvent*)aArgs;
+	if (!ev || ev->Health >= 0.0f) { return; }
+	std::lock_guard<std::mutex> lock(Mutex);
+	// damage dealt by the player to someone else: that is the current target
+	if (RtSelfId && ev->Base.SourceID == RtSelfId && ev->Base.DestinationID && ev->Base.DestinationID != RtSelfId) { RtTarget = ev->Base.DestinationID; }
+}
+
+static void OnRtDeath(void* aArgs)
+{
+	RTAPI::CombatEvent* ev = (RTAPI::CombatEvent*)aArgs;
+	if (!ev) { return; }
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (!RtTarget || (ev->SourceID != RtTarget && ev->DestinationID != RtTarget)) { return; }
+		RtTarget = 0;
+	}
+	OnTargetKilled("rtapi");
 }
 
 static bool ModifiersMatch(const KeyBind_t& aBind)
@@ -610,6 +945,7 @@ struct IconStyle
 	bool  ShowKey   = true;
 	bool  Optional  = false;
 	bool  Done      = false;
+	float Cooldown  = 0.0f; // estimated seconds left; > 0 draws a countdown
 };
 
 static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, float aSize, const IconStyle& aStyle)
@@ -652,6 +988,17 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 		float fontSize = std::max(10.0f, aSize * 0.30f);
 		OutlinedText(aDl, fontSize, ImVec2(max.x - fontSize * 0.75f, max.y - fontSize * 1.1f),
 					 IM_COL32(255, 220, 120, (int)(255 * alpha)), "?", alpha);
+	}
+
+	if (aStyle.Cooldown > 0.5f && !aStyle.Done)
+	{
+		char text[8];
+		snprintf(text, sizeof(text), "%.0f", ceilf(aStyle.Cooldown));
+		float  fontSize = std::max(11.0f, aSize * 0.42f);
+		ImVec2 size     = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+		aDl->AddRectFilled(aPos, max, IM_COL32(0, 0, 0, (int)(150 * aStyle.Alpha)), rounding);
+		OutlinedText(aDl, fontSize, ImVec2(aPos.x + (aSize - size.x) * 0.5f, aPos.y + (aSize - size.y) * 0.5f),
+					 IM_COL32(255, 255, 255, (int)(235 * aStyle.Alpha)), text, aStyle.Alpha);
 	}
 
 	if (aStyle.Done)
@@ -719,6 +1066,7 @@ static void RenderOverlay()
 			style.Optional = col.Step->Optional;
 			style.Alpha    = col.Kind < 0 ? 0.30f : col.Kind == 0 ? 1.0f : 0.80f;
 			style.Border   = col.Kind == 0 ? 3.0f * scale : 1.5f * scale;
+			if (col.Kind >= 0) { style.Cooldown = Engine.Remaining(col.Step->Skill, now); }
 
 			if (col.Kind == 0)
 			{
@@ -742,6 +1090,7 @@ static void RenderOverlay()
 					wstyle.Alpha  = style.Alpha;
 					wstyle.Border = 1.5f * scale;
 					wstyle.Done   = Engine.IsWithDone(col.Pos, w);
+					if (col.Kind >= 0) { wstyle.Cooldown = Engine.Remaining(col.Step->With[w], now); }
 					DrawSkill(dl, rot->Skills[col.Step->With[w]], ImVec2(wx, instRowY), instSize, wstyle);
 					wx += instSize + gap * 0.5f;
 				}
@@ -776,6 +1125,36 @@ static void RenderOverlay()
 			}
 			if (!extra.empty()) { ImGui::TextUnformatted(extra.c_str()); }
 			if (!current->Note.empty()) { ImGui::TextDisabled("%s", current->Note.c_str()); }
+		}
+
+		// --- alerts: things that matter more than the next rotation step
+		float pulse = 0.55f + 0.45f * sinf((float)(now % 100000) / 110.0f);
+		if (SelfDown)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "DOWNED - the rotation restarts when you are up");
+		}
+		else if (Settings.LowHealthAlert && rot->LowHealth.Enabled && SelfHealth >= 0.0f && InCombat)
+		{
+			float threshold = Settings.LowHealthPct > 0 ? (float)Settings.LowHealthPct : rot->LowHealth.Below;
+			if (SelfHealth < threshold)
+			{
+				ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.25f, pulse), "%s %.0f%%", rot->LowHealth.Text.c_str(), SelfHealth);
+				// suggest the listed skills that are not estimated to be recharging
+				for (int skill : rot->LowHealth.Skills)
+				{
+					if (Engine.Remaining(skill, now) > 1.0f) { continue; }
+					ImGui::SameLine();
+					ImVec2 at = ImGui::GetCursorScreenPos();
+					IconStyle astyle;
+					astyle.Border = 2.0f * scale;
+					DrawSkill(dl, rot->Skills[skill], at, inst, astyle);
+					ImGui::Dummy(ImVec2(inst, inst));
+				}
+				// pulsing red frame around the whole overlay
+				ImVec2 wmin = ImGui::GetWindowPos();
+				ImVec2 wmax(wmin.x + ImGui::GetWindowSize().x, wmin.y + ImGui::GetWindowSize().y);
+				ImGui::GetForegroundDrawList()->AddRect(wmin, wmax, IM_COL32(255, 60, 50, (int)(255 * pulse)), 4.0f * scale, ImDrawCornerFlags_All, 4.0f * scale);
+			}
 		}
 
 		if (!Settings.Locked) { ImGui::TextDisabled("Drag to move - lock it in the addon options"); }
@@ -859,8 +1238,23 @@ static void AddonRender()
 			ReselectRotation = false;
 			SelectRotationLocked(prof, spec);
 		}
-		// back to the start once the fight is over
-		if (!InCombat && Engine.Started() && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f)) { Engine.Reset(); }
+		// The RealTime API addon knows the downed state directly; it may load after this addon does.
+		if (!RtData && APIDefs && now - RtDataTriedAt > 5000)
+		{
+			RtDataTriedAt = now;
+			RtData = (RTAPI::RealTimeData*)APIDefs->DataLink_Get(DL_RTAPI);
+		}
+		if (RtData && RtData->GameBuild && RtData->GameState == RTAPI::EGameState::Gameplay)
+		{
+			uint32_t state = (uint32_t)RtData->CharacterState;
+			SetDownLocked((state & (uint32_t)RTAPI::ECharacterState::IsDowned) != 0, "rtapi");
+		}
+
+		// optional steps drop out while their skill recharges, and come back when it is ready
+		Engine.SettleSkips(now);
+
+		// fight over: line up the best first step for the next one
+		if (!InCombat && Engine.Started() && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f)) { Engine.SmartRestart(now); }
 	}
 
 	RenderLogWindow();
@@ -876,98 +1270,227 @@ static void AddonRender()
 	RenderOverlay();
 }
 
-static void AddonOptions()
+static void HelpMarker(const char* aText)
 {
-	bool changed = false;
+	ImGui::SameLine();
+	ImGui::TextDisabled("(?)");
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", aText); }
+}
 
-	ImGui::TextDisabled("Display");
-	changed |= ImGui::Checkbox("Show the rotation overlay", &Settings.Enabled);
-	changed |= ImGui::Checkbox("Lock position (click-through)", &Settings.Locked);
-	changed |= ImGui::Checkbox("Hide when out of combat (only while locked)", &Settings.HideOutOfCombat);
-	changed |= ImGui::Checkbox("Show the step you just did", &Settings.ShowPrevious);
-	changed |= ImGui::Checkbox("Show skill name and tips under the icons", &Settings.ShowText);
-	changed |= ImGui::Checkbox("Show key labels on icons", &Settings.ShowKeys);
-	changed |= ImGui::SliderFloat("Size", &Settings.Scale, 0.5f, 3.0f, "%.2f");
-	changed |= ImGui::SliderFloat("Background", &Settings.BackgroundAlpha, 0.0f, 1.0f, "%.2f");
-	changed |= ImGui::SliderInt("Upcoming skills shown", &Settings.Upcoming, 0, 10);
+// Opens a web page in the player's browser. Rotation files are editable text, so only plain web links are allowed.
+static void OpenWebPage(const std::string& aUrl)
+{
+	if (aUrl.rfind("https://", 0) != 0 && aUrl.rfind("http://", 0) != 0) { return; }
+	for (char c : aUrl)
+	{
+		if ((unsigned char)c <= 32 || c == '"' || c == '\'' || c == '<' || c == '>' || c == '|' || c == '^' || c == '`') { return; }
+	}
+	ShellExecuteA(nullptr, "open", aUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
 
+static void OptionsGeneral(bool& aChanged)
+{
+	aChanged |= ImGui::Checkbox("Show the overlay", &Settings.Enabled);
+	aChanged |= ImGui::Checkbox("Lock position", &Settings.Locked);
+	HelpMarker("Unlocked: drag the overlay to move it.\nLocked: it stays put and clicks pass through to the game.");
+	aChanged |= ImGui::Checkbox("Hide when out of combat", &Settings.HideOutOfCombat);
+	HelpMarker("Only applies while the position is locked, so you can still place the overlay.");
+
+	ImGui::Spacing();
 	ImGui::Separator();
-	ImGui::TextDisabled("Rotation");
+	ImGui::Spacing();
+
+	std::string source;
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
 		const rc::Rotation* active = Engine.GetRotation();
 		std::string preview = Settings.RotationFile.empty()
 			? std::string("Automatic") + (active ? " - " + active->Name : " - none for this character")
-			: Settings.RotationFile;
+			: (active ? active->Name : Settings.RotationFile);
 		if (ImGui::BeginCombo("Rotation", preview.c_str()))
 		{
 			if (ImGui::Selectable("Automatic (match my profession and elite spec)", Settings.RotationFile.empty()))
 			{
-				Settings.RotationFile.clear(); ReselectRotation = true; changed = true;
+				Settings.RotationFile.clear(); ReselectRotation = true; aChanged = true;
 			}
 			for (const rc::Rotation& rot : Rotations)
 			{
 				std::string label = rot.Name + "##" + rot.File;
 				if (ImGui::Selectable(label.c_str(), Settings.RotationFile == rot.File))
 				{
-					Settings.RotationFile = rot.File; ReselectRotation = true; changed = true;
+					Settings.RotationFile = rot.File; ReselectRotation = true; aChanged = true;
 				}
 			}
 			ImGui::EndCombo();
 		}
-		if (Settings.RotationFile.empty())
-		{
-			changed |= ImGui::Checkbox("Only show on the matching profession / elite spec", &Settings.OnlyMatchingSpec);
-		}
-		if (ImGui::Button("Reload rotation files")) { LoadRotationsLocked(); }
-		ImGui::SameLine();
+		if (active) { source = active->Source; }
+
 		if (ImGui::Button("Restart rotation")) { Engine.Reset(); }
-		ImGui::SameLine();
-		if (ImGui::Button("Restore default Luminary file")) { WriteDefaultRotation(true); LoadRotationsLocked(); }
-		for (const std::string& err : LoadErrors) { ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", err.c_str()); }
-		ImGui::TextDisabled("Rotation files: %s", (AddonDir() / "rotations").string().c_str());
+		HelpMarker("Back to the first step of the opener.");
 	}
 
-	ImGui::Separator();
-	ImGui::TextDisabled("Tracking");
-	if (ImGui::SliderInt("Catch-up window (steps)", &Settings.Lookahead, 0, 8)) { changed = true; ReselectRotation = true; }
-	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("If you skip ahead, a cast that matches one of the next N steps jumps the rotation forward to it."); }
-	changed |= ImGui::SliderFloat("Restart after leaving combat (s)", &Settings.ResetDelay, 0.5f, 30.0f, "%.1f");
-	changed |= ImGui::Checkbox("Use my key presses for skills that leave no combat event", &Settings.KeyAdvance);
-	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Weapon swap, Enter/Exit Forge, stances and virtues. The addon only watches the keys below; it never presses anything."); }
-
+	if (!source.empty())
 	{
-		std::lock_guard<std::mutex> lock(Mutex);
-		if (ArcEventsSeen) { ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.55f, 1.0f), "ArcDPS events: receiving (%llu)", (unsigned long long)ArcEventsSeen); }
-		else               { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "ArcDPS events: none yet - needs ArcDPS and the 'ArcDPS Integration' addon; hit something to test"); }
-		if (RtEventsSeen)  { ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.55f, 1.0f), "RealTime API casts: receiving (%llu)", (unsigned long long)RtEventsSeen); }
-		else               { ImGui::TextDisabled("RealTime API casts: none yet (optional addon)"); }
+		ImGui::SameLine();
+		if (ImGui::Button("Open build guide")) { OpenWebPage(source); }
+		if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Opens the build this rotation is based on in your browser:\n%s", source.c_str()); }
 	}
-	if (ImGui::Button("Open event log")) { ShowLogWindow = true; }
+}
 
-	ImGui::Separator();
-	ImGui::TextDisabled("Your skill keys (shown on the icons, and used for key-press tracking)");
-	ImGui::TextDisabled("Examples: 1   F4   `   Shift+2   Mouse4   Space");
+static void OptionsKeys(bool& aChanged)
+{
 	bool keysChanged = false;
+
+	if (ImGui::Checkbox("Use my Guild Wars 2 key binds", &Settings.AutoKeys))
+	{
+		aChanged = true;
+		if (Settings.AutoKeys) { ImportGameKeys(); }
+	}
+	HelpMarker("Reads your skill keys from the game's key bind file each time the addon loads.\nTyping a key yourself below switches this off.");
+	ImGui::SameLine();
+	if (ImGui::Button("Read keys now"))
+	{
+		if (ImportGameKeys()) { Settings.AutoKeys = true; }
+		aChanged = true;
+	}
+
+	if (KeySource.empty())
+	{
+		ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "No key bind file found yet.");
+		ImGui::TextWrapped("In game: Options (F11) > Control Options > Export, at the bottom of the window. Save it, then press 'Read keys now'.");
+	}
+	else
+	{
+		ImGui::TextDisabled("%s: %s", Settings.AutoKeys ? "Read from" : "Last read from", KeySource.c_str());
+		ImGui::TextDisabled("Changed a key in game? Export again (Options > Control Options > Export), then 'Read keys now'.");
+	}
+
+	ImGui::Spacing();
 	ImGui::Columns(3, "##keycols", false);
 	for (int i = 0; i < kSlotCount; i++)
 	{
 		ImGui::PushID(i);
-		ImGui::PushItemWidth(70.0f);
-		keysChanged |= ImGui::InputText(kSlotLabels[i], Settings.Keys[i], sizeof(Settings.Keys[i]));
+		ImGui::PushItemWidth(80.0f);
+		if (ImGui::InputText(kSlotLabels[i], Settings.Keys[i], sizeof(Settings.Keys[i])))
+		{
+			keysChanged = true;
+			Settings.AutoKeys = false; // keep what the player typed
+		}
 		ImGui::PopItemWidth();
 		if (Settings.Keys[i][0] && !ParsedKeys[i].Vk)
 		{
 			ImGui::SameLine();
-			ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "?");
-			if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Not a key name the addon recognises. It is still shown as a label."); }
+			ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "!");
+			if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Shown as a label, but not a key the addon can watch.\nExamples it understands: 1   E   F4   Shift+2   Mouse4   Space"); }
 		}
 		ImGui::PopID();
 		ImGui::NextColumn();
 	}
 	ImGui::Columns(1);
-	if (ImGui::Button("Reset keys to defaults")) { ResetKeysToDefault(); keysChanged = true; }
-	if (keysChanged) { ReparseKeys(); changed = true; }
+	ImGui::Spacing();
+	if (ImGui::Button("Reset to 1-5, 6-0, F1-F4"))
+	{
+		ResetKeysToDefault();
+		Settings.AutoKeys = false;
+		keysChanged = true;
+	}
+	if (keysChanged) { ReparseKeys(); aChanged = true; }
+}
+
+static void OptionsSmart(bool& aChanged)
+{
+	aChanged |= ImGui::Checkbox("When my target dies, restart on the best step right away", &Settings.RestartOnKill);
+	HelpMarker("Starts on the weapon you are holding and leaves out skills that are still recharging,\ninstead of waiting to leave combat and starting from the top.");
+
+	if (ImGui::Checkbox("Assume alacrity for cooldown estimates", &Settings.AssumeAlacrity)) { aChanged = true; ReselectRotation = true; }
+	HelpMarker("The game does not tell addons real cooldowns, so they are estimated from when you cast.\nOn: 20% faster recharge (normal in groups). Off: base recharge.");
+
+	aChanged |= ImGui::Checkbox("Follow my key presses too", &Settings.KeyAdvance);
+	HelpMarker("Weapon swap, Enter/Exit Forge, stances and virtues may leave no combat event.\nFor those the addon watches your skill keys. It never presses anything.");
+
+	ImGui::Spacing();
+	aChanged |= ImGui::Checkbox("Flash when my health is low", &Settings.LowHealthAlert);
+	if (Settings.LowHealthAlert)
+	{
+		ImGui::PushItemWidth(220.0f);
+		aChanged |= ImGui::SliderInt("Warn below", &Settings.LowHealthPct, 0, 90, Settings.LowHealthPct > 0 ? "%d%%" : "rotation default");
+		ImGui::PopItemWidth();
+		HelpMarker("Drag to 0 to use the threshold from the rotation file.");
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (SelfHealth >= 0.0f) { ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.55f, 1.0f), "Health is being reported: %.0f%%", SelfHealth); }
+		else                    { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "Health has not been reported yet. Take some damage; if this stays, the game data does not include it."); }
+	}
+}
+
+static void OptionsLook(bool& aChanged)
+{
+	ImGui::PushItemWidth(220.0f);
+	aChanged |= ImGui::SliderFloat("Size", &Settings.Scale, 0.5f, 3.0f, "%.2f");
+	aChanged |= ImGui::SliderInt("Upcoming skills shown", &Settings.Upcoming, 0, 10);
+	aChanged |= ImGui::SliderFloat("Background darkness", &Settings.BackgroundAlpha, 0.0f, 1.0f, "%.2f");
+	ImGui::PopItemWidth();
+	ImGui::Spacing();
+	aChanged |= ImGui::Checkbox("Key labels on the icons", &Settings.ShowKeys);
+	aChanged |= ImGui::Checkbox("Skill name and tip under the icons", &Settings.ShowText);
+	aChanged |= ImGui::Checkbox("Show the step I just did (dimmed)", &Settings.ShowPrevious);
+}
+
+static void OptionsAdvanced(bool& aChanged)
+{
+	ImGui::PushItemWidth(220.0f);
+	if (ImGui::SliderInt("Catch-up window (steps)", &Settings.Lookahead, 0, 8)) { aChanged = true; ReselectRotation = true; }
+	HelpMarker("If you skip steps, a cast that matches one of the next N steps moves the rotation forward to it.");
+	aChanged |= ImGui::SliderFloat("Restart after leaving combat (s)", &Settings.ResetDelay, 0.5f, 30.0f, "%.1f");
+	ImGui::PopItemWidth();
+	if (Settings.RotationFile.empty())
+	{
+		aChanged |= ImGui::Checkbox("Hide on characters without a matching rotation", &Settings.OnlyMatchingSpec);
+	}
+
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+
+	if (ImGui::Button("Open event log")) { ShowLogWindow = true; }
+	HelpMarker("Shows every cast the addon sees and the skill ID the game reported. Use it when a skill is not recognised.");
+
+	std::lock_guard<std::mutex> lock(Mutex);
+	if (ImGui::Button("Reload rotation files")) { LoadRotationsLocked(); }
+	HelpMarker("Re-reads the rotation files after you edit them.");
+	ImGui::SameLine();
+	if (ImGui::Button("Restore built-in Luminary rotation")) { WriteDefaultRotation(true); LoadRotationsLocked(); }
+	HelpMarker("Overwrites power_luminary.json with the version built into the addon.");
+	for (const std::string& err : LoadErrors) { ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", err.c_str()); }
+	ImGui::TextDisabled("Rotation files: %s", (AddonDir() / "rotations").string().c_str());
+}
+
+static void AddonOptions()
+{
+	bool changed = false;
+
+	// The one thing that has to work for the overlay to follow along, so it sits above the tabs.
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (ArcEventsSeen || RtEventsSeen)
+		{
+			ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.55f, 1.0f), "Seeing your casts (ArcDPS: %llu, RealTime API: %llu)",
+							   (unsigned long long)ArcEventsSeen, (unsigned long long)RtEventsSeen);
+		}
+		else
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "No casts seen yet. Hit something. If this stays, install ArcDPS and the 'ArcDPS Integration' addon.");
+		}
+	}
+
+	if (ImGui::BeginTabBar("##rotacoach_tabs"))
+	{
+		if (ImGui::BeginTabItem("General"))    { ImGui::Spacing(); OptionsGeneral(changed);  ImGui::EndTabItem(); }
+		if (ImGui::BeginTabItem("Skill keys")) { ImGui::Spacing(); OptionsKeys(changed);     ImGui::EndTabItem(); }
+		if (ImGui::BeginTabItem("Smart help")) { ImGui::Spacing(); OptionsSmart(changed);    ImGui::EndTabItem(); }
+		if (ImGui::BeginTabItem("Look"))       { ImGui::Spacing(); OptionsLook(changed);     ImGui::EndTabItem(); }
+		if (ImGui::BeginTabItem("Advanced"))   { ImGui::Spacing(); OptionsAdvanced(changed); ImGui::EndTabItem(); }
+		ImGui::EndTabBar();
+	}
 
 	if (changed) { MarkDirty(); }
 }
@@ -986,6 +1509,7 @@ static void AddonLoad(AddonAPI_t* aApi)
 	MumbleId   = (Mumble::Identity*)APIDefs->DataLink_Get(DL_MUMBLE_LINK_IDENTITY);
 
 	LoadSettings();
+	if (Settings.AutoKeys) { ImportGameKeys(); }
 	WriteDefaultRotation(false);
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
@@ -1000,6 +1524,8 @@ static void AddonLoad(AddonAPI_t* aApi)
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_ADDED, OnRtSkill);
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_UPDATED, OnRtSkill);
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_BEGIN, OnRtSkillBegin);
+	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_HEALTH, OnRtHealth);
+	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
 
 	APIDefs->WndProc_Register(OnWndProc);
 
@@ -1036,6 +1562,8 @@ static void AddonUnload()
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_ADDED, OnRtSkill);
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_UPDATED, OnRtSkill);
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_BEGIN, OnRtSkillBegin);
+	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_HEALTH, OnRtHealth);
+	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
 
 	SaveSettings();
 
@@ -1056,7 +1584,7 @@ extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef()
 	AddonDef.Version.Minor    = ADDON_VER_MINOR;
 	AddonDef.Version.Build    = ADDON_VER_BUILD;
 	AddonDef.Version.Revision = 0;
-	AddonDef.Author      = "Rotation Coach";
+	AddonDef.Author      = "fabston";
 	AddonDef.Description = "Shows which skill to press next in your rotation, and follows along as you cast.";
 	AddonDef.Load        = AddonLoad;
 	AddonDef.Unload      = AddonUnload;

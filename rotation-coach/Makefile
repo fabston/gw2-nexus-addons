@@ -20,7 +20,7 @@ CXXFLAGS := $(VERDEFS) -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-c
             -Ivendor -Ivendor/imgui -Ibuild -Isrc
 LDFLAGS  := -shared -static -static-libgcc -static-libstdc++ -Wl,--gc-sections -s
 
-SRC      := src/entry.cpp src/rotation.cpp
+SRC      := src/entry.cpp src/rotation.cpp src/gamebinds.cpp
 IMGUI    := vendor/imgui/imgui.cpp vendor/imgui/imgui_draw.cpp vendor/imgui/imgui_tables.cpp vendor/imgui/imgui_widgets.cpp
 OBJ      := $(patsubst %.cpp,build/obj/%.o,$(SRC) $(IMGUI))
 
@@ -34,7 +34,8 @@ build/default_rotation.inc: rotations/power_luminary.json
 	@mkdir -p build
 	(echo 'static const unsigned char kDefaultRotation[] = {'; xxd -i < $<; echo '};') > $@
 
-build/obj/src/entry.o: build/default_rotation.inc src/rotation.h VERSION
+build/obj/src/entry.o: build/default_rotation.inc src/rotation.h src/gamebinds.h VERSION
+build/obj/src/gamebinds.o: src/gamebinds.h
 build/obj/src/rotation.o: src/rotation.h
 
 build/obj/vendor/imgui/%.o: vendor/imgui/%.cpp
@@ -48,9 +49,9 @@ build/obj/%.o: %.cpp
 test: build/engine_test
 	./build/engine_test rotations/power_luminary.json
 
-build/engine_test: tests/engine_test.cpp src/rotation.cpp src/rotation.h
+build/engine_test: tests/engine_test.cpp src/rotation.cpp src/rotation.h src/gamebinds.cpp src/gamebinds.h
 	@mkdir -p build
-	$(HOSTCXX) -std=c++17 -O1 -Wall -Ivendor -Isrc tests/engine_test.cpp src/rotation.cpp -o $@
+	$(HOSTCXX) -std=c++17 -O1 -Wall -Ivendor -Isrc tests/engine_test.cpp src/rotation.cpp src/gamebinds.cpp -o $@
 
 # Clean build + tests, then stages the DLL in ../dist ready to attach to a GitHub release.
 release:
