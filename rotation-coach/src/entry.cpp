@@ -1051,17 +1051,19 @@ extern "C" __declspec(dllexport) AddonDefinition_t* GetAddonDef()
 	AddonDef.Signature   = (uint32_t)-71908452; // unofficial addons use a random negative number
 	AddonDef.APIVersion  = NEXUS_API_VERSION;
 	AddonDef.Name        = ADDON_NAME;
-	AddonDef.Version.Major    = 0;
-	AddonDef.Version.Minor    = 1;
-	AddonDef.Version.Build    = 0;
+	// The version comes from the VERSION file (see Makefile). Nexus compares it with the release tag.
+	AddonDef.Version.Major    = ADDON_VER_MAJOR;
+	AddonDef.Version.Minor    = ADDON_VER_MINOR;
+	AddonDef.Version.Build    = ADDON_VER_BUILD;
 	AddonDef.Version.Revision = 0;
 	AddonDef.Author      = "Rotation Coach";
 	AddonDef.Description = "Shows which skill to press next in your rotation, and follows along as you cast.";
 	AddonDef.Load        = AddonLoad;
 	AddonDef.Unload      = AddonUnload;
 	AddonDef.Flags       = AF_None;
-	AddonDef.Provider    = UP_None;
-	AddonDef.UpdateLink  = nullptr;
+	// Nexus looks at this repo's GitHub releases for a higher version tag with a .dll attached.
+	AddonDef.Provider    = UP_GitHub;
+	AddonDef.UpdateLink  = "https://github.com/fabston/gw2-nexus-addons";
 	return &AddonDef;
 }
 

@@ -44,4 +44,14 @@ make                        # -> build/RotationCoach.dll
 make test                   # rotation engine tests, run natively
 ```
 
+## Release an update
+
+Nexus updates the addon from this repo's GitHub releases.
+
+1. Raise the number in `rotation-coach/VERSION` (for example `0.2.0`).
+2. Run `make release` in `rotation-coach/`. It rebuilds, runs the tests and puts the DLL in `dist/`.
+3. Commit and push, then publish a GitHub release tagged `v0.2.0` with `dist/RotationCoach.dll` attached.
+
+Nexus offers the update when the release tag is higher than the installed version.
+
 Vendored libraries (all MIT): Nexus API, Mumble API, ArcDPS API, RealTime API headers, Dear ImGui 1.80, nlohmann/json.
