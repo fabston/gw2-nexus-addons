@@ -112,6 +112,9 @@ struct Settings_t
 	std::map<std::string, std::map<std::string, std::string>> SlotOverride; // rotation file -> skill key -> bar slot
 	std::map<std::string, std::map<std::string, std::vector<uint32_t>>> LearnedIds; // rotation file -> skill key -> extra event IDs
 	bool        AutoSlots        = true;  // work out which utility slot a skill is in from the keys actually pressed
+	bool        DynamicMode      = true;  // pick the best ready skill from the rotation's priorities, where it has them
+	int         MaxHealth        = 0;     // the player's full health, for the health estimate; 0 = not given
+	int         BurstPct         = 35;    // warn when this share of health was lost within four seconds
 	std::map<std::string, std::map<std::string, float>> LearnedCd; // rotation file -> skill key -> learned recharge (s)
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
@@ -164,6 +167,14 @@ static RTAPI::RealTimeData*      RtData         = nullptr;
 
 // Cues (guarded by Mutex).
 static bool                      LowHealthNow   = false;
+static std::string               HealthAlertText;        // what the alert line says right now
+
+// The game does not report health itself. What can be seen: every hit taken (ArcDPS), and with the RealTime API
+// addon every change in health including healing, which adds up to an estimate once full health is known.
+static std::deque<std::pair<uint64_t, float>> DamageTaken; // time, amount; last few seconds
+static float                     EstHealth      = -1.0f; // absolute; -1 = no estimate
+static uint64_t                  EstHealthAt    = 0;     // last health change seen from the RealTime API
+static float                     BurstTaken     = 0.0f;  // damage taken in the last four seconds
 static uint64_t                  LowHealthCueAt = 0;
 static uint64_t                  MistakeSeenAt  = 0;
 static std::vector<bool>         Recharging;             // per skill, for "came off cooldown" cues
@@ -371,6 +382,9 @@ static void LoadSettings()
 				}
 			}
 			Settings.AutoSlots = j.value("auto_slots", Settings.AutoSlots);
+			Settings.DynamicMode = j.value("dynamic_mode", Settings.DynamicMode);
+			Settings.MaxHealth   = std::clamp(j.value("max_health", Settings.MaxHealth), 0, 100000);
+			Settings.BurstPct    = std::clamp(j.value("burst_pct", Settings.BurstPct), 10, 90);
 			// recharge learned before 0.4.5 could come from the delayed duplicate feed: start over once
 			if (j.value("learned_cd_rev", 1) >= 2 && j.contains("learned_cd") && j["learned_cd"].is_object())
 			{
@@ -479,6 +493,9 @@ static void SaveSettings()
 			for (const auto& skill : file.second) { j["slot_override"][file.first][skill.first] = skill.second; }
 		}
 		j["auto_slots"] = Settings.AutoSlots;
+		j["dynamic_mode"] = Settings.DynamicMode;
+		j["max_health"]   = Settings.MaxHealth;
+		j["burst_pct"]    = Settings.BurstPct;
 		j["learned_cd_rev"] = 2;
 		j["learned_cd"] = json::object();
 		for (const auto& file : Settings.LearnedCd)
@@ -874,6 +891,11 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 	Engine.Lookahead     = Settings.Lookahead;
 	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f;
 	Engine.SkipRecharging = Settings.SkipRecharging;
+	if (Engine.DynamicWanted != Settings.DynamicMode)
+	{
+		Engine.DynamicWanted = Settings.DynamicMode;
+		Engine.Reset(); // the two modes count steps differently
+	}
 }
 
 ///----------------------------------------------------------------------------------------------------
@@ -1032,6 +1054,15 @@ static void SetDownLocked(bool aDown, const char* aSource)
 	if (!aDown) { Engine.SmartRestart(Now()); }
 }
 
+// Caller must hold Mutex.
+static void NoteDamageTakenLocked(float aAmount)
+{
+	if (aAmount <= 0.0f) { return; }
+	uint64_t now = Now();
+	DamageTaken.emplace_back(now, aAmount);
+	while (!DamageTaken.empty() && now - DamageTaken.front().first > 6000) { DamageTaken.pop_front(); }
+}
+
 // The "area" feed repeats what the "local" feed already reported, about 2.6 seconds later. Counted twice, a cast
 // can advance the rotation a second time and teach a recharge of 2.6s. While the local feed is alive, hits from
 // the area feed are therefore ignored; it is still used for kills and state changes, which only it carries.
@@ -1080,7 +1111,17 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		return;
 	}
 
-	if (!self) { return; }
+	if (!self)
+	{
+		// a hit on the player from someone else, on the fast feed: direct damage that landed
+		bool hitMe = data->dst && data->dst->IsSelf && !ev->IsActivation && !ev->IsBuffRemove && !ev->Buff && strcmp(aSource, "arc-local") == 0;
+		if (hitMe && ev->Result <= ArcDPS::CBTR_GLANCE && ev->Value != 0)
+		{
+			std::lock_guard<std::mutex> lock(Mutex);
+			NoteDamageTakenLocked((float)abs(ev->Value));
+		}
+		return;
+	}
 	ArcEventsSeen++;
 
 	bool area = strcmp(aSource, "arc-area") == 0;
@@ -1155,8 +1196,21 @@ static void OnRtSkillBegin(void* aArgs)
 static void OnRtHealth(void* aArgs)
 {
 	RTAPI::CombatHealthEvent* ev = (RTAPI::CombatHealthEvent*)aArgs;
-	if (!ev || ev->Health >= 0.0f) { return; }
+	if (!ev) { return; }
 	std::lock_guard<std::mutex> lock(Mutex);
+
+	// a change to the player's own health: damage taken or healing received
+	if (RtSelfId && ev->Base.DestinationID == RtSelfId && ev->Health != 0.0f)
+	{
+		if (ev->Health < 0.0f && !ArcLocalAt) { NoteDamageTakenLocked(-ev->Health); } // ArcDPS already counts hits when it is running
+		if (Settings.MaxHealth > 0)
+		{
+			if (EstHealth < 0.0f) { EstHealth = (float)Settings.MaxHealth; }
+			EstHealth   = std::clamp(EstHealth + ev->Health, 0.0f, (float)Settings.MaxHealth);
+			EstHealthAt = Now();
+		}
+	}
+	if (ev->Health >= 0.0f) { return; }
 	// damage dealt by the player to someone else: that is the current target
 	if (RtSelfId && ev->Base.SourceID == RtSelfId && ev->Base.DestinationID && ev->Base.DestinationID != RtSelfId) { RtTarget = ev->Base.DestinationID; }
 }
@@ -1685,7 +1739,7 @@ static void RenderOverlay()
 		}
 		else if (LowHealthNow)
 		{
-			ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.25f, pulse), "%s %.0f%%", rot->LowHealth.Text.c_str(), SelfHealth);
+			ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.25f, pulse), "%s", HealthAlertText.c_str());
 			// suggest the listed skills that are not estimated to be recharging
 			for (int skill : rot->LowHealth.Skills)
 			{
@@ -1703,7 +1757,11 @@ static void RenderOverlay()
 			ImGui::GetForegroundDrawList()->AddRect(wmin, wmax, IM_COL32(255, 60, 50, (int)(255 * pulse)), 4.0f * scale, ImDrawCornerFlags_All, 4.0f * scale);
 		}
 
-		if (!Settings.Locked) { ImGui::TextDisabled("Drag to move - lock it in the addon options"); }
+		if (!Settings.Locked)
+		{
+			if (Engine.IsDynamic()) { ImGui::TextDisabled("Dynamic mode - %s", rot->SetName(Engine.DynamicState()).c_str()); }
+			ImGui::TextDisabled("Drag to move - lock it in the addon options");
+		}
 	}
 	ImGui::End();
 	ImGui::PopStyleVar(2);
@@ -1789,11 +1847,36 @@ static void UpdateCuesLocked(uint64_t aNow)
 {
 	const rc::Rotation* rot = Engine.GetRotation();
 
-	bool low = false;
-	if (rot && Settings.LowHealthAlert && rot->LowHealth.Enabled && SelfHealth >= 0.0f && InCombat && !SelfDown)
+	// --- health: an estimate where one is possible, otherwise how hard the player is being hit
+	while (!DamageTaken.empty() && aNow - DamageTaken.front().first > 6000) { DamageTaken.pop_front(); }
+	BurstTaken = 0.0f;
+	for (const auto& hit : DamageTaken) { if (aNow - hit.first <= 4000) { BurstTaken += hit.second; } }
+
+	if (!InCombat && aNow - LastCombatMs > 6000 && EstHealth >= 0.0f) { EstHealth = (float)Settings.MaxHealth; } // back to full out of combat
+	if (Settings.MaxHealth > 0 && EstHealth >= 0.0f && EstHealthAt && aNow - EstHealthAt < 60000)
 	{
-		float threshold = Settings.LowHealthPct > 0 ? (float)Settings.LowHealthPct : rot->LowHealth.Below;
-		low = SelfHealth < threshold;
+		SelfHealth = EstHealth / (float)Settings.MaxHealth * 100.0f;
+	}
+
+	bool low = false;
+	HealthAlertText.clear();
+	if (rot && Settings.LowHealthAlert && InCombat && !SelfDown)
+	{
+		char text[64];
+		float threshold = Settings.LowHealthPct > 0 ? (float)Settings.LowHealthPct : (rot->LowHealth.Enabled ? rot->LowHealth.Below : 40.0f);
+		float full      = Settings.MaxHealth > 0 ? (float)Settings.MaxHealth : 15000.0f; // a typical health pool when none is given
+		if (SelfHealth >= 0.0f && SelfHealth < threshold)
+		{
+			low = true;
+			snprintf(text, sizeof(text), "LOW HEALTH %.0f%%", SelfHealth);
+			HealthAlertText = text;
+		}
+		else if (BurstTaken >= full * (float)Settings.BurstPct / 100.0f)
+		{
+			low = true;
+			snprintf(text, sizeof(text), "HEAVY DAMAGE  -%.1fk in 4s", BurstTaken / 1000.0f);
+			HealthAlertText = text;
+		}
 	}
 	if (low && (!LowHealthNow || aNow - LowHealthCueAt > 5000)) // on dropping low, then every 5s while it lasts
 	{
@@ -1977,6 +2060,7 @@ static void RenderSequenceWindow()
 
 			ImGui::TextUnformatted(rot->DisplayName().c_str());
 			ImGui::TextDisabled("Hover a skill for its name. The thick border is where the overlay is now.");
+			if (Engine.IsDynamic()) { ImGui::TextDisabled("Dynamic mode is on: this is the guide's fixed order for reference; the overlay picks from priorities."); }
 			ImGui::Separator();
 			section("First time through", rot->Opener, inOpener);
 			section("Then repeating  ( ? = only when it is ready )", rot->Loop, !inOpener);
@@ -2234,6 +2318,17 @@ static void OptionsGeneral(bool& aChanged)
 	if (ImGui::Button("Show full rotation")) { ShowSequence = true; }
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Every step laid out row by row like the guide, to check it against the build page."); }
 
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		const rc::Rotation* active = Engine.GetRotation();
+		if (active && active->HasDynamic())
+		{
+			if (ImGui::Checkbox("Dynamic mode", &Settings.DynamicMode)) { aChanged = true; ReselectRotation = true; }
+			HelpMarker("On: at every moment the overlay shows the highest-priority skill that is ready, for the weapon or Forge you\nare in. It adapts when you skip something or a skill is recharging.\nOff: it follows the guide's fixed order step by step.\nReadiness is estimated from your own casts; the game does not report cooldowns.");
+		}
+		else if (active) { ImGui::TextDisabled("This rotation has no priorities for dynamic mode; it follows its fixed order."); }
+	}
+
 	if (!source.empty())
 	{
 		ImGui::SameLine();
@@ -2399,17 +2494,24 @@ static void OptionsSmart(bool& aChanged)
 	}
 
 	ImGui::Spacing();
-	aChanged |= ImGui::Checkbox("Flash when my health is low", &Settings.LowHealthAlert);
+	aChanged |= ImGui::Checkbox("Warn me when I am in danger", &Settings.LowHealthAlert);
+	HelpMarker("The game does not report your health to addons. The addon sees every hit you take (ArcDPS), and warns when you\nlose a lot in a few seconds. With the RealTime API addon installed and your full health entered below, it also\nkeeps a running estimate of your health and warns when that is low.");
 	if (Settings.LowHealthAlert)
 	{
 		aChanged |= ImGui::Checkbox("Also flash the screen edges", &Settings.ScreenFlash);
 		ImGui::PushItemWidth(220.0f);
-		aChanged |= ImGui::SliderInt("Warn below", &Settings.LowHealthPct, 0, 90, Settings.LowHealthPct > 0 ? "%d%%" : "rotation default");
+		aChanged |= ImGui::InputInt("My full health", &Settings.MaxHealth, 0, 0);
+		HelpMarker("The number in your health globe at full health, for example 14035. Leave 0 if you do not want to enter it;\nthe warnings then assume 15,000.");
+		Settings.MaxHealth = std::clamp(Settings.MaxHealth, 0, 100000);
+		aChanged |= ImGui::SliderInt("Heavy damage", &Settings.BurstPct, 10, 90, "%d%% of health in 4s");
+		aChanged |= ImGui::SliderInt("Low health", &Settings.LowHealthPct, 0, 90, Settings.LowHealthPct > 0 ? "below %d%%" : "rotation default");
 		ImGui::PopItemWidth();
-		HelpMarker("Drag to 0 to use the threshold from the rotation file.");
+
 		std::lock_guard<std::mutex> lock(Mutex);
-		if (SelfHealth >= 0.0f) { ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.55f, 1.0f), "Health is being reported: %.0f%%", SelfHealth); }
-		else                    { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "Health has not been reported yet. Take some damage; if this stays, the game data does not include it."); }
+		if (EstHealthAt && Settings.MaxHealth > 0) { ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.55f, 1.0f), "Health estimate: %.0f%% (from the RealTime API addon)", SelfHealth); }
+		else if (RtEventsSeen || RtSelfId)         { ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "RealTime API is running. Enter your full health above to get a health estimate."); }
+		else                                       { ImGui::TextDisabled("Watching the hits you take. For a health estimate, install the RealTime API addon from the Nexus library."); }
+		ImGui::TextDisabled("Damage taken in the last 4 seconds: %.0f", BurstTaken);
 	}
 }
 
@@ -2443,6 +2545,21 @@ static std::string BuildDiagnosticsLocked()
 	snprintf(line, sizeof(line), "health reported: %s\n", SelfHealth >= 0.0f ? "yes" : "no");
 	out << line;
 	out << "weapon believed in hand: " << (Engine.CurrentWeapon().empty() ? "unknown" : Engine.CurrentWeapon()) << "\n";
+	out << "mode: " << (Engine.IsDynamic() ? "dynamic, stance " + Engine.DynamicState() : std::string("fixed order")) << "\n";
+	if (Engine.IsDynamic() && rot)
+	{
+		out << "plan:";
+		for (size_t i = 0; i < 8; i++)
+		{
+			const rc::Step* step = Engine.StepAt(Engine.Position() + i);
+			if (!step) { break; }
+			out << " " << rot->Skills[step->Skill].Key;
+		}
+		out << "\n";
+	}
+	snprintf(line, sizeof(line), "damage taken last 4s: %.0f, health estimate: %s, full health setting: %d\n", BurstTaken,
+			 (EstHealthAt && Settings.MaxHealth > 0) ? "yes" : "no", Settings.MaxHealth);
+	out << line;
 	out << "settings: key_advance=" << Settings.KeyAdvance << " skip_recharging=" << Settings.SkipRecharging << " assume_alacrity=" << Settings.AssumeAlacrity
 		<< " auto_slots=" << Settings.AutoSlots << " auto_keys=" << Settings.AutoKeys << "\n";
 

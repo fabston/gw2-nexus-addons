@@ -32,10 +32,17 @@ It only displays information. It never presses keys or sends input to the game.
 - **Utility slots are worked out from your key presses.** The game does not tell addons which utility skill is in which slot,
   so the addon watches which utility key you press when a utility skill goes off or is due, and after a couple of times
   moves the skill to that slot (a message says so). The Skill keys tab shows the result and lets you set it by hand.
+- **Dynamic mode** (General tab, on by default where a rotation has priorities; Power Luminary does): the overlay no longer
+  follows a fixed list. For the weapon or Forge you are in, it shows the highest-priority skill that is ready and predicts
+  what follows. It adapts when you skip a skill or one is recharging, and shows auto attacks while everything recharges.
+  Readiness is estimated from your own casts. Turn it off to follow the guide's fixed order step by step.
+- **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
+  in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a
+  running health estimate and warns when that is low.
 - **Smart help** (options tab):
   - Cooldowns are estimated from when you cast. A step whose skill is still recharging is skipped (toggle in Smart help), and tiles show a countdown.
   - When your target dies the rotation restarts at once, on the weapon you are holding, without the skills still recharging.
-  - Low health makes the overlay flash red and suggests your heal. Being downed pauses the rotation.
+  - Danger (heavy damage or low estimated health) makes the overlay flash red and suggests your heal. Being downed pauses the rotation.
   - The game does not give addons real cooldowns or enemy break bars, so cooldowns are estimates and there is no break bar prompt.
 - **Open build guide** (General tab) opens the build page the rotation is based on.
 - **After each fight** a report shows how many steps you hit in order, what you skipped, which instants you forgot,

@@ -396,6 +396,93 @@ int main(int argc, char** argv)
 		CHECK(b.OnKey("f2", n += 300) == rc::Match::Instant);
 	}
 
+	// --- dynamic mode: priorities and what is ready decide the next step ------------------------------
+	{
+		auto planned = [&](const rc::Engine& aEngine, size_t aCount)
+		{
+			std::string out;
+			for (size_t i = 0; i < aCount; i++)
+			{
+				const rc::Step* step = aEngine.StepAt(aEngine.Position() + i);
+				if (!step) { break; }
+				out += (i ? " " : "") + rot.Skills[step->Skill].Key;
+			}
+			return out;
+		};
+
+		rc::Engine d;
+		d.DynamicWanted = true;
+		d.SetRotation(&rot);
+		CHECK(d.IsDynamic());
+		uint64_t n = 20000000;
+		d.SmartRestart(n, true);
+
+		// A fresh fight comes out as the guide's opener, through the Forge and back.
+		std::string opening = planned(d, 10);
+		if (opening != "gs4 gs3 gs2 daring gs5 enter forge3 forge4a forge4b forge2a") { printf("plan: %s\n", opening.c_str()); }
+		CHECK(opening == "gs4 gs3 gs2 daring gs5 enter forge3 forge4a forge4b forge2a");
+
+		CHECK(d.OnCombat(9146, n += 500) == rc::Match::Advanced);    // Symbol of Resolution
+		CHECK(Current(d).Key == "gs3");
+		CHECK(d.OnCombat(9080, n += 1000) == rc::Match::Advanced);   // Leap of Faith
+		CHECK(d.OnCombat(9081, n += 1000) == rc::Match::Advanced);   // Whirling Wrath
+		CHECK(Current(d).Key == "daring");
+		CHECK(d.StepAt(d.PreviousPosition()) && rot.Skills[d.StepAt(d.PreviousPosition())->Skill].Key == "gs2");
+		CHECK(d.OnKey("util3", n += 200) == rc::Match::Instant);     // Effulgent Stance still ticks on the finished step
+
+		// The player skips the elite and Greatsword 5 and goes straight into the Forge.
+		CHECK(d.OnKey("f4", n += 1500) == rc::Match::Advanced);
+		CHECK(d.DynamicState() == "forge");
+		CHECK(planned(d, 6) == "forge3 forge4a forge4b forge2a forge2b exit");
+
+		// Forge skills out of order: the plan drops what was used and keeps the rest.
+		CHECK(d.OnCombat(77339, n += 800) == rc::Match::Advanced);   // Dazzling Hammer first
+		CHECK(planned(d, 5) == "forge3 forge4a forge4b forge2b exit");
+		CHECK(d.OnCombat(76708, n += 800) == rc::Match::Advanced);   // Luminous Staff
+		CHECK(d.OnCombat(76924, n += 800) == rc::Match::Advanced);   // Gleaming Blade
+		CHECK(d.OnCombat(77366, n += 700) == rc::Match::Advanced);   // Lucent Thrust
+		CHECK(d.OnCombat(76910, n += 800) == rc::Match::Advanced);   // Shining Spin
+		CHECK(Current(d).Key == "exit");
+		CHECK(d.OnKey("f4", n += 600) == rc::Match::Advanced);       // leave
+		CHECK(d.DynamicState() == "gs");
+
+		// Back on Greatsword about 8.5s after the first casts: the symbol needs another second, Whirling Wrath is
+		// ready. That gives the guide's "Exit > Greatsword 2 > 4", then what was left unused.
+		CHECK(planned(d, 4) == "gs2 gs4 gs3 daring");
+
+		// Weapon swap by key moves to the Hammer priorities.
+		for (int i = 0; i < 6 && Current(d).Key != "swap"; i++) { d.Skip(n += 700); }
+		CHECK(Current(d).Key == "swap");
+		CHECK(d.OnKey("swap", n += 300) == rc::Match::Advanced);
+		CHECK(d.DynamicState() == "hammer");
+		CHECK(Current(d).Key == "ham2");
+		CHECK(d.OnCombat(9194, n += 600) == rc::Match::Advanced);    // Mighty Blow
+		CHECK(Current(d).Key == "ham4");
+		CHECK(d.OnCombat(9124, n += 800) == rc::Match::Advanced);    // Banish resets Mighty Blow
+		CHECK(Current(d).Key == "ham2");
+		CHECK(d.OnCombat(9194, n += 700) == rc::Match::Advanced);
+		CHECK(Current(d).Key == "ham3");
+		CHECK(d.OnCombat(9260, n += 800) == rc::Match::Advanced);    // Zealot's Embrace
+		std::string hammer = planned(d, 5);
+		printf("dynamic, hammer after its skills: %s\n", hammer.c_str());
+
+		// An auto attack while waiting is not a mistake and does not derail the plan.
+		d.OnCombat(9159, n += 600);
+		CHECK(d.StepAt(d.Position()) != nullptr);
+
+		// End of the fight: back to the starting stance.
+		d.SmartRestart(n += 60000, true);
+		CHECK(d.DynamicState() == "gs");
+		CHECK(Current(d).Key == "gs4");
+		CHECK(d.PreviousPosition() == -1);
+
+		// With the fixed list selected instead, the same rotation still follows the opener.
+		rc::Engine fixed;
+		fixed.SetRotation(&rot);
+		CHECK(!fixed.IsDynamic());
+		CHECK(Current(fixed).Key == "gs4");
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

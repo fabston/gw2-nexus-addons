@@ -37,27 +37,30 @@
   ],
 
   "skills": {
-    "gs2":       { "name": "Whirling Wrath",       "slot": "w2",    "set": "gs",     "cd": 8, "ids": [9081],  "dedupe_ms": 2500, "icon": "374A9BB028E19F0B5D04622A33B36FA67E0EC938/103574.png" },
-    "gs3":       { "name": "Leap of Faith",        "slot": "w3",    "set": "gs",     "cd": 10, "ids": [9080],  "icon": "C6C1B00FD5191CB2AA311E2205A3D90D9907BB9E/103587.png" },
-    "gs4":       { "name": "Symbol of Resolution", "slot": "w4",    "set": "gs",     "cd": 12, "ids": [9146],  "dedupe_ms": 6000, "icon": "B9FC18E67D7FEE5B64F60AB7700E5706CCB51DA6/103660.png" },
-    "gs5":       { "name": "Binding Blade",        "slot": "w5",    "set": "gs",     "cd": 25, "ids": [9147],  "dedupe_ms": 8000, "icon": "B975D6E5B32392524C034114E2A2201097BFDA35/103274.png" },
+    "gs2":       { "name": "Whirling Wrath",       "slot": "w2",    "set": "gs",     "cd": 8, "cast": 1.25, "ids": [9081],  "dedupe_ms": 2500, "icon": "374A9BB028E19F0B5D04622A33B36FA67E0EC938/103574.png" },
+    "gs3":       { "name": "Leap of Faith",        "slot": "w3",    "set": "gs",     "cd": 10, "cast": 0.75, "ids": [9080],  "icon": "C6C1B00FD5191CB2AA311E2205A3D90D9907BB9E/103587.png" },
+    "gs4":       { "name": "Symbol of Resolution", "slot": "w4",    "set": "gs",     "cd": 12, "cast": 0.5, "ids": [9146],  "dedupe_ms": 6000, "icon": "B9FC18E67D7FEE5B64F60AB7700E5706CCB51DA6/103660.png" },
+    "gs5":       { "name": "Binding Blade",        "slot": "w5",    "set": "gs",     "cd": 25, "cast": 0.5, "ids": [9147],  "dedupe_ms": 8000, "icon": "B975D6E5B32392524C034114E2A2201097BFDA35/103274.png" },
 
-    "ham1a":     { "name": "Hammer Swing",         "slot": "w1",    "set": "hammer", "ids": [9159],  "icon": "CDDCE227F218D8F1AFD49F46C57991E49666D964/103159.png" },
-    "ham1b":     { "name": "Hammer Bash",          "slot": "w1",    "set": "hammer", "ids": [9160],  "icon": "18AE09A5E9424FAA35EFA33BB903A1062ACEF354/103160.png" },
-    "ham1c":     { "name": "Symbol of Protection", "slot": "w1",    "set": "hammer", "ids": [9161],  "dedupe_ms": 5000, "icon": "E56B3804B2F82E3256A82318E537D024DC57E271/103161.png" },
-    "ham2":      { "name": "Mighty Blow",          "slot": "w2",    "set": "hammer", "cd": 4, "ids": [9194, 53482], "icon": "7CF5FFD35624B6D243B97CE4344018C3F1E6ACB7/103682.png" },
-    "ham3":      { "name": "Zealot's Embrace",     "slot": "w3",    "set": "hammer", "cd": 12, "ids": [9260],  "icon": "53752EA071EBA20C3C2D79EB3949ED73C6BBCA40/103683.png" },
-    "ham4":      { "name": "Banish",               "slot": "w4",    "set": "hammer", "cd": 15, "resets": ["ham2"], "ids": [9124],  "icon": "080F4AC49809C32040C80512EAEA769EE7EA4FB7/103109.png" },
+    "gs1":       { "name": "Greatsword auto attack", "slot": "w1",   "set": "gs",     "cast": 0.6, "dedupe_ms": 300, "ids": [9137, 9138, 9139], "icon": "FC80059BFD4258212CAEB303099B0639AF0308CA/103162.png" },
+    "ham1":      { "name": "Hammer auto attack",     "slot": "w1",   "set": "hammer", "cast": 0.6, "dedupe_ms": 300, "ids": [9159, 9160, 9161], "icon": "CDDCE227F218D8F1AFD49F46C57991E49666D964/103159.png" },
 
-    "forge2a":   { "name": "Dazzling Hammer",      "slot": "w2",    "set": "forge",  "ids": [77339], "dedupe_ms": 2500, "icon": "4ECA0C916F5D54C3C12AC135AB5A1E2D4BC792E5/3680142.png" },
-    "forge2b":   { "name": "Shining Spin",         "slot": "w2",    "set": "forge",  "ids": [76910], "dedupe_ms": 1500, "icon": "2E5878CE9AFA2634D7F6DBAB10389D20C1BFF75E/3680143.png" },
-    "forge3":    { "name": "Luminous Staff",       "slot": "w3",    "set": "forge",  "ids": [76708], "dedupe_ms": 6000, "icon": "06BD9362B2F9FAE403181D0F9BE96A12664C22CA/3680148.png" },
-    "forge4a":   { "name": "Gleaming Blade",       "slot": "w4",    "set": "forge",  "ids": [76924], "icon": "79B0DCC5E4A0A8BBE04AC0024D01A0F36D0B0C79/3680151.png" },
-    "forge4b":   { "name": "Lucent Thrust",        "slot": "w4",    "set": "forge",  "ids": [77366], "dedupe_ms": 2000, "icon": "1967D3BD670E976B0B554AAE3C0E070E0BF672D8/3680150.png" },
+    "ham1a":     { "name": "Hammer Swing",         "slot": "w1",    "set": "hammer", "cast": 0.5, "ids": [9159],  "icon": "CDDCE227F218D8F1AFD49F46C57991E49666D964/103159.png" },
+    "ham1b":     { "name": "Hammer Bash",          "slot": "w1",    "set": "hammer", "cast": 0.5, "ids": [9160],  "icon": "18AE09A5E9424FAA35EFA33BB903A1062ACEF354/103160.png" },
+    "ham1c":     { "name": "Symbol of Protection", "slot": "w1",    "set": "hammer", "cast": 0.9, "ids": [9161],  "dedupe_ms": 5000, "icon": "E56B3804B2F82E3256A82318E537D024DC57E271/103161.png" },
+    "ham2":      { "name": "Mighty Blow",          "slot": "w2",    "set": "hammer", "cd": 4, "cast": 0.6, "ids": [9194, 53482], "icon": "7CF5FFD35624B6D243B97CE4344018C3F1E6ACB7/103682.png" },
+    "ham3":      { "name": "Zealot's Embrace",     "slot": "w3",    "set": "hammer", "cd": 12, "cast": 0.75, "ids": [9260],  "icon": "53752EA071EBA20C3C2D79EB3949ED73C6BBCA40/103683.png" },
+    "ham4":      { "name": "Banish",               "slot": "w4",    "set": "hammer", "cd": 15, "resets": ["ham2"], "cast": 0.75, "ids": [9124],  "icon": "080F4AC49809C32040C80512EAEA769EE7EA4FB7/103109.png" },
 
-    "enter":     { "name": "Enter Radiant Forge",  "slot": "f4",    "set": "forge",  "ids": [77073], "detect": "both", "icon": "C64AE4AF57E83451F763B80C125410773909730A/3680147.png" },
-    "exit":      { "name": "Exit Radiant Forge",   "slot": "f4",    "set": "forge",  "ids": [76616], "detect": "both", "icon": "72EAE7EF5A1F5CBBD815618094F40A3D01A2FB11/3680146.png" },
-    "swap":      { "name": "Weapon Swap",          "slot": "swap",  "set": "swap",   "ids": ["weapon_swap"], "detect": "both", "icon": "" },
+    "forge2a":   { "name": "Dazzling Hammer",      "slot": "w2",    "set": "forge",  "cast": 0.75, "ids": [77339], "dedupe_ms": 2500, "icon": "4ECA0C916F5D54C3C12AC135AB5A1E2D4BC792E5/3680142.png" },
+    "forge2b":   { "name": "Shining Spin",         "slot": "w2",    "set": "forge",  "cast": 0.75, "ids": [76910], "dedupe_ms": 1500, "icon": "2E5878CE9AFA2634D7F6DBAB10389D20C1BFF75E/3680143.png" },
+    "forge3":    { "name": "Luminous Staff",       "slot": "w3",    "set": "forge",  "cast": 0.6, "ids": [76708], "dedupe_ms": 6000, "icon": "06BD9362B2F9FAE403181D0F9BE96A12664C22CA/3680148.png" },
+    "forge4a":   { "name": "Gleaming Blade",       "slot": "w4",    "set": "forge",  "cast": 0.6, "ids": [76924], "icon": "79B0DCC5E4A0A8BBE04AC0024D01A0F36D0B0C79/3680151.png" },
+    "forge4b":   { "name": "Lucent Thrust",        "slot": "w4",    "set": "forge",  "cast": 0.6, "ids": [77366], "dedupe_ms": 2000, "icon": "1967D3BD670E976B0B554AAE3C0E070E0BF672D8/3680150.png" },
+
+    "enter":     { "name": "Enter Radiant Forge",  "slot": "f4",    "set": "forge",  "cast": 0.1, "to": "forge", "cd": 10, "cd_from": "exit", "ids": [77073], "detect": "both", "icon": "C64AE4AF57E83451F763B80C125410773909730A/3680147.png" },
+    "exit":      { "name": "Exit Radiant Forge",   "slot": "f4",    "set": "forge",  "cast": 0.1, "to": "weapon", "ids": [76616], "detect": "both", "icon": "72EAE7EF5A1F5CBBD815618094F40A3D01A2FB11/3680146.png" },
+    "swap":      { "name": "Weapon Swap",          "slot": "swap",  "set": "swap",   "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": ["weapon_swap"], "detect": "both", "icon": "" },
 
     "heal":      { "name": "Litany of Wrath",      "slot": "heal",  "set": "instant", "cd": 20, "ids": [21664], "detect": "both", "icon": "77077EDEB2AF1F3D4062E6428000F44F77616ADE/699527.png" },
 
@@ -66,7 +69,7 @@
     "f3":        { "name": "Radiant Courage",      "slot": "f3",    "set": "instant", "cd": 45, "ids": [78358, 78770], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },
     "effulgent": { "name": "Effulgent Stance",     "slot": "util3", "set": "instant", "cd": 20, "ids": [76813], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
     "piercing":  { "name": "Piercing Stance",      "slot": "util2", "set": "instant", "ids": [77078], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
-    "daring":    { "name": "Daring Advance",       "slot": "elite", "set": "instant", "cd": 60, "announce": true, "ids": [76687, 77198], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" }
+    "daring":    { "name": "Daring Advance",       "slot": "elite", "set": "instant", "cd": 60, "announce": true, "cast": 0.75, "ids": [76687, 77198], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" }
   },
 
   "_guildjen_full_rotation_example": [
@@ -75,6 +78,52 @@
     "Hammer 2 > 4 > 2 > 3 > 111 > Enter Forge > Piercing Stance",
     "Forge 3 > 44 > 22 > Exit Forge > Hammer 2 > Swap"
   ],
+
+  "dynamic": {
+    "_help": [
+      "Dynamic mode: the overlay shows the first skill in the current stance's list that is ready, instead of a fixed order.",
+      "A stance is a 'set' name. 'after' + 'within' = only right after that skill. 'per_visit' = each entry once per visit.",
+      "'filler' is shown while everything recharges. Skills move between stances with 'to' (see enter, exit, swap).",
+      "The order below follows GuildJen's notes: favour Greatsword skills, enter the Forge while weapon swap recharges,",
+      "leave it, use a quick skill, swap."
+    ],
+    "start": "gs",
+    "states": {
+      "gs": {
+        "filler": "gs1",
+        "priority": [
+          { "skill": "gs4" },
+          { "skill": "gs3", "after": "gs4", "within": 6, "note": "Leap through the symbol for a light aura" },
+          { "skill": "gs2", "with": ["effulgent", "f1", "f2"] },
+          { "skill": "daring" },
+          { "skill": "gs5", "with": ["f3"] },
+          { "skill": "enter", "note": "Enter while a symbol is still up" },
+          { "skill": "swap" }
+        ]
+      },
+      "hammer": {
+        "filler": "ham1",
+        "priority": [
+          { "skill": "ham2" },
+          { "skill": "ham4" },
+          { "skill": "ham3" },
+          { "skill": "enter", "with": ["piercing"] },
+          { "skill": "swap" }
+        ]
+      },
+      "forge": {
+        "per_visit": true,
+        "priority": [
+          { "skill": "forge3" },
+          { "skill": "forge4a" },
+          { "skill": "forge4b", "after": "forge4a", "within": 5 },
+          { "skill": "forge2a" },
+          { "skill": "forge2b", "after": "forge2a", "within": 5, "note": "Always finish the Forge on 2" },
+          { "skill": "exit" }
+        ]
+      }
+    }
+  },
 
   "opener": [
     {"skill": "gs4"},

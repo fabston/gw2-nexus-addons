@@ -77,6 +77,9 @@ namespace rc
 				s.DedupeMs = j.value("dedupe_ms", 800u);
 				s.Cooldown = j.value("cd", 0.0f);
 				s.Announce = j.value("announce", false);
+				s.Cast     = j.value("cast", 0.75f);
+				s.To       = j.value("to", std::string());
+				s.CdFixed  = j.value("cd_fixed", false);
 
 				std::string detect = j.value("detect", std::string("combat"));
 				s.DetectMode = detect == "key" ? Detect::Key : detect == "both" ? Detect::Both : Detect::Combat;
@@ -104,6 +107,56 @@ namespace rc
 					if (target == index.end()) { aError = "skill '" + it.key() + "' resets unknown skill '" + r.get<std::string>() + "'"; return false; }
 					Skills[index[it.key()]].Resets.push_back(target->second);
 				}
+			}
+
+			for (auto it = root["skills"].begin(); it != root["skills"].end(); ++it)
+			{
+				if (!it.value().contains("cd_from")) { continue; }
+				auto target = index.find(it.value()["cd_from"].get<std::string>());
+				if (target == index.end()) { aError = "skill '" + it.key() + "' has an unknown cd_from"; return false; }
+				Skills[index[it.key()]].CdFrom = target->second;
+			}
+
+			if (root.contains("dynamic") && root["dynamic"].contains("states"))
+			{
+				const json& dyn = root["dynamic"];
+				DynStart = dyn.value("start", std::string());
+				auto find = [&](const std::string& aKey, int& aOut)
+				{
+					auto f = index.find(aKey);
+					if (f == index.end()) { aError = "dynamic mode uses unknown skill '" + aKey + "'"; return false; }
+					aOut = f->second;
+					return true;
+				};
+				for (auto st = dyn["states"].begin(); st != dyn["states"].end(); ++st)
+				{
+					DynState state;
+					state.PerVisit = st.value().value("per_visit", false);
+					if (st.value().contains("filler") && !find(st.value()["filler"].get<std::string>(), state.Filler)) { return false; }
+					for (const json& e : st.value()["priority"])
+					{
+						DynEntry entry;
+						if (!find(e.is_string() ? e.get<std::string>() : e.value("skill", std::string()), entry.Skill)) { return false; }
+						if (e.is_object())
+						{
+							entry.Note      = e.value("note", std::string());
+							entry.RecentSec = e.value("within", 6.0f);
+							if (e.contains("after") && !find(e["after"].get<std::string>(), entry.NeedsRecent)) { return false; }
+							if (e.contains("with"))
+							{
+								for (const json& w : e["with"])
+								{
+									int with = -1;
+									if (!find(w.get<std::string>(), with)) { return false; }
+									entry.With.push_back(with);
+								}
+							}
+						}
+						state.Priority.push_back(std::move(entry));
+					}
+					Dyn[st.key()] = std::move(state);
+				}
+				if (!Dyn.count(DynStart)) { aError = "dynamic mode: 'start' must name one of the states"; return false; }
 			}
 
 			if (!ParseSteps(root.value("opener", json()), index, Opener, aError)) { return false; }
@@ -203,6 +256,9 @@ namespace rc
 		St  = FightStats{};
 		Mis = Mistake{};
 		CurWeapon.clear();
+		DUsed.assign(count, false);
+		Plan.clear();
+		PrevStep = Step{};
 		Reset();
 	}
 
@@ -215,6 +271,13 @@ namespace rc
 		Progressed = false;
 		WithDone.clear();
 		LastAccept.assign(Rot ? Rot->Skills.size() : 0, 0);
+		if (Rot && Rot->HasDynamic())
+		{
+			DState  = Rot->DynStart;
+			DWeapon = Rot->DynStart;
+			std::fill(DUsed.begin(), DUsed.end(), false);
+			Replan(PlanAt);
+		}
 	}
 
 	bool Engine::IsWeaponSet(const std::string& aSet) const
@@ -231,10 +294,19 @@ namespace rc
 	float Engine::Remaining(int aSkill, uint64_t aNowMs) const
 	{
 		if (!Rot || aSkill < 0 || (size_t)aSkill >= LastCast.size()) { return 0.0f; }
-		float cooldown = EffectiveCooldown(aSkill);
-		if (cooldown <= 0.0f || !LastCast[aSkill]) { return 0.0f; }
-		float left = cooldown - (float)(aNowMs - LastCast[aSkill]) / 1000.0f;
-		return left > 0.0f ? left : 0.0f;
+		return RemainingAt(aSkill, aNowMs, LastCast);
+	}
+
+	// Estimated seconds until the skill is ready at aTimeMs, given when each skill was (or will have been) cast.
+	float Engine::RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast) const
+	{
+		const Skill& skill = Rot->Skills[aSkill];
+		if (skill.Cooldown <= 0.0f) { return 0.0f; }
+		float    cooldown = skill.CdFixed ? skill.Cooldown : EffectiveCooldown(aSkill);
+		uint64_t from     = aLastCast[skill.CdFrom >= 0 ? skill.CdFrom : aSkill];
+		if (!from) { return 0.0f; }
+		float elapsed = aTimeMs > from ? (float)(aTimeMs - from) / 1000.0f : 0.0f;
+		return cooldown > elapsed ? cooldown - elapsed : 0.0f;
 	}
 
 	float Engine::EffectiveCooldown(int aSkill) const
@@ -247,8 +319,9 @@ namespace rc
 
 	// Remembers when a skill was cast, for the cooldown estimate. Repeat events of one cast (extra hits,
 	// symbol ticks) arrive within the skill's dedupe window of each other and do not count as new casts.
-	void Engine::NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed)
+	std::vector<int> Engine::NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed)
 	{
+		std::vector<int> fresh;
 		for (int skill : aSkills)
 		{
 			if (!LastSeen[skill] || aNowMs - LastSeen[skill] > Rot->Skills[skill].DedupeMs)
@@ -256,7 +329,8 @@ namespace rc
 				// Two casts in a row that are about one recharge apart show what the recharge really is right now
 				// (alacrity, traits). Shorter gaps are resets, longer ones mean the skill sat unused.
 				float base = Rot->Skills[skill].Cooldown;
-				if (base > 0.0f && LastCast[skill])
+				bool  own  = Rot->Skills[skill].CdFrom < 0 && !Rot->Skills[skill].CdFixed; // its own casts say something about its recharge
+				if (own && base > 0.0f && LastCast[skill])
 				{
 					float gap     = (float)(aNowMs - LastCast[skill]) / 1000.0f;
 					float current = LearnedCd[skill] > 0.0f ? LearnedCd[skill] : base;
@@ -269,8 +343,130 @@ namespace rc
 				LastCast[skill] = aNowMs;
 				Unseen[skill]   = 0;
 				for (int reset : Rot->Skills[skill].Resets) { LastCast[reset] = 0; } // that skill is ready again
+				fresh.push_back(skill);
 			}
 			LastSeen[skill] = aNowMs;
+		}
+		return fresh;
+	}
+
+	// What stance a cast leaves the player in.
+	void Engine::DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed) const
+	{
+		const Skill& skill = Rot->Skills[aSkill];
+		std::string  next  = aState;
+		if (skill.To == "weapon") { next = aWeapon; }
+		else if (skill.To == "other")
+		{
+			for (const std::string& weapon : Rot->Weapons)
+			{
+				if (weapon != aWeapon && Rot->Dyn.count(weapon)) { next = weapon; break; }
+			}
+		}
+		else if (!skill.To.empty())        { next = skill.To; }
+		else if (Rot->Dyn.count(skill.Set)) { next = skill.Set; } // using a stance's skill means being in it
+
+		if (next != aState)
+		{
+			aState = next;
+			std::fill(aUsed.begin(), aUsed.end(), false);
+		}
+		if (IsWeaponSet(aState)) { aWeapon = aState; }
+		aUsed[aSkill] = true;
+	}
+
+	// Predicts the next steps: in the current stance take the first priority that is ready, pretend it was cast,
+	// move time on by its cast time, and repeat. Plan[0] is what to press now.
+	void Engine::Replan(uint64_t aNowMs)
+	{
+		PlanAt = aNowMs;
+		Plan.clear();
+		if (!Rot || !Rot->HasDynamic()) { return; }
+
+		std::string           state  = DState, weapon = DWeapon;
+		std::vector<bool>     used   = DUsed;
+		std::vector<uint64_t> last   = LastCast;
+		uint64_t              t      = aNowMs;
+		int                   fillers = 0;
+
+		for (int guard = 0; Plan.size() < 10 && guard < 60; guard++)
+		{
+			auto found = Rot->Dyn.find(state);
+			if (found == Rot->Dyn.end()) { break; }
+			const DynState& stance = found->second;
+
+			const DynEntry* pick    = nullptr;
+			const DynEntry* soonest = nullptr;
+			float           wait    = 1e9f;
+			for (const DynEntry& entry : stance.Priority)
+			{
+				if (stance.PerVisit && used[entry.Skill]) { continue; }
+				if (entry.NeedsRecent >= 0)
+				{
+					uint64_t before = last[entry.NeedsRecent];
+					if (!before || t < before || (float)(t - before) > entry.RecentSec * 1000.0f) { continue; }
+				}
+				float left = RemainingAt(entry.Skill, t, last);
+				if (left <= 0.3f) { pick = &entry; break; }
+				if (left < wait) { wait = left; soonest = &entry; }
+			}
+
+			int              skill = -1;
+			std::vector<int> with;
+			std::string      note;
+			if (pick)
+			{
+				skill = pick->Skill; with = pick->With; note = pick->Note;
+				fillers = 0;
+			}
+			else if (!soonest) { break; } // nothing left to do in this stance
+			else if (stance.Filler >= 0 && fillers < 3)
+			{
+				skill = stance.Filler; // auto attack while everything recharges
+				fillers++;
+			}
+			else if (Plan.empty())
+			{
+				// nothing is ready and there is no filler: show what comes back first, with its countdown
+				skill = soonest->Skill; with = soonest->With; note = soonest->Note;
+				t += (uint64_t)(wait * 1000.0f);
+				fillers = 0;
+			}
+			else
+			{
+				t += (uint64_t)(wait * 1000.0f); // wait for the next thing to come back
+				fillers = 0;
+				continue;
+			}
+
+			Step step;
+			step.Skill = skill;
+			step.With  = with;
+			step.Note  = note;
+			Plan.push_back(step);
+
+			last[skill] = t;
+			for (int reset : Rot->Skills[skill].Resets) { last[reset] = 0; }
+			t += (uint64_t)(std::max(0.1f, Rot->Skills[skill].Cast) * 1000.0f);
+			DynTransition(skill, state, weapon, used);
+		}
+	}
+
+	// After a step was done: sequence mode works out the weapon and skips what is recharging; dynamic mode
+	// updates the stance and plans again.
+	void Engine::AfterAdvance(const Step& aDone, uint64_t aNowMs)
+	{
+		if (IsDynamic())
+		{
+			PrevStep = aDone;
+			DynTransition(aDone.Skill, DState, DWeapon, DUsed);
+			if (IsWeaponSet(DWeapon)) { CurWeapon = DWeapon; }
+			Replan(aNowMs);
+		}
+		else
+		{
+			NoteWeapon(aDone);
+			SettleSkips(aNowMs);
 		}
 	}
 
@@ -317,11 +513,17 @@ namespace rc
 	bool Engine::SettleSkips(uint64_t aNowMs)
 	{
 		ExpirePresses(aNowMs);
+		if (IsDynamic())
+		{
+			if (aNowMs < PlanAt || aNowMs - PlanAt >= 200) { Replan(aNowMs); } // skills come off cooldown as time passes
+			return false;
+		}
 		bool moved = false;
 		for (int i = 0; i < 8; i++)
 		{
 			const Step* step = StepAt(Pos);
 			if (!step) { break; }
+			if (!Rot->Skills[step->Skill].To.empty()) { break; } // never skip a swap or entering / leaving a kit: the steps after it depend on it
 			float left = Remaining(step->Skill, aNowMs);
 			// optional steps drop out as soon as they are recharging; required ones only when the wait would be
 			// long enough to matter, and only if the player wants that
@@ -336,6 +538,19 @@ namespace rc
 	void Engine::SmartRestart(uint64_t aNowMs, bool aFromTop)
 	{
 		if (!Rot) { return; }
+		if (IsDynamic())
+		{
+			// A new target keeps the stance the player is in; the end of a fight goes back to the starting one.
+			if (aFromTop || !Rot->Dyn.count(DState)) { DState = Rot->DynStart; DWeapon = Rot->DynStart; }
+			std::fill(DUsed.begin(), DUsed.end(), false);
+			PrevPos = -1;
+			LastAdvance = aNowMs;
+			LastStatAdvance = 0;
+			Progressed = false;
+			WithDone.clear();
+			Replan(aNowMs);
+			return;
+		}
 		size_t pick = 0;
 
 		// The opener assumes everything is ready and that its first weapon is in hand.
@@ -370,6 +585,12 @@ namespace rc
 	const Step* Engine::StepAt(size_t aPosition) const
 	{
 		if (!Rot) { return nullptr; }
+		if (IsDynamic())
+		{
+			if (PrevPos >= 0 && aPosition == (size_t)PrevPos) { return &PrevStep; }
+			if (aPosition < Pos) { return nullptr; }
+			return aPosition - Pos < Plan.size() ? &Plan[aPosition - Pos] : nullptr;
+		}
 		if (aPosition < Rot->Opener.size()) { return &Rot->Opener[aPosition]; }
 		if (Rot->Loop.empty()) { return nullptr; }
 		return &Rot->Loop[(aPosition - Rot->Opener.size()) % Rot->Loop.size()];
@@ -547,7 +768,7 @@ namespace rc
 			for (int skill : skills) { justCounted |= LastAccept[skill] && aNowMs - LastAccept[skill] < Rot->Skills[skill].DedupeMs; }
 			if (!justCounted) { CurWeapon = CurWeapon == Rot->Weapons[0] ? Rot->Weapons[1] : Rot->Weapons[0]; }
 		}
-		NoteCast(skills, aNowMs, true);
+		std::vector<int> fresh = NoteCast(skills, aNowMs, true);
 
 		for (int offset = 0; offset <= Lookahead; offset++)
 		{
@@ -562,9 +783,23 @@ namespace rc
 			Step done = *step;
 			RecordAdvance(Pos, Pos + offset, aNowMs);
 			AdvanceTo(Pos + offset + 1, aNowMs);
-			NoteWeapon(done);
-			SettleSkips(aNowMs);
+			AfterAdvance(done, aNowMs);
 			return Match::Advanced;
+		}
+
+		// Something outside the plan was cast (an auto attack, a skill out of order): the stance and what is
+		// ready may have changed, so plan again around it.
+		if (IsDynamic() && !fresh.empty())
+		{
+			for (int skill : fresh)
+			{
+				if (Rot->Skills[skill].DetectMode != Detect::Key && (Rot->Dyn.count(Rot->Skills[skill].Set) || !Rot->Skills[skill].To.empty()))
+				{
+					DynTransition(skill, DState, DWeapon, DUsed);
+				}
+			}
+			if (IsWeaponSet(DWeapon)) { CurWeapon = DWeapon; }
+			Replan(aNowMs);
 		}
 
 		return TickInstant(skills, false, aNowMs);
@@ -608,8 +843,7 @@ namespace rc
 				Step done = *step;
 				RecordAdvance(Pos, p, aNowMs);
 				AdvanceTo(p + 1, aNowMs);
-				NoteWeapon(done);
-				SettleSkips(aNowMs);
+				AfterAdvance(done, aNowMs);
 				return Match::Advanced;
 			}
 		}
@@ -624,11 +858,17 @@ namespace rc
 
 	void Engine::Skip(uint64_t aNowMs)
 	{
-		if (StepAt(Pos)) { AdvanceTo(Pos + 1, aNowMs, false); } // manual: not part of the fight report
+		const Step* step = StepAt(Pos);
+		if (!step) { return; }
+		Step done = *step;
+		if (IsDynamic()) { NoteCast({ done.Skill }, aNowMs); } // treat it as cast, or the plan would offer it again
+		AdvanceTo(Pos + 1, aNowMs, false); // manual: not part of the fight report
+		if (IsDynamic()) { AfterAdvance(done, aNowMs); }
 	}
 
 	void Engine::Back(uint64_t aNowMs)
 	{
+		if (IsDynamic()) { return; } // there is no fixed list to step back in
 		if (Pos > 0) { Pos--; PrevPos = Pos > 0 ? (long long)Pos - 1 : -1; LastAdvance = aNowMs; }
 	}
 }

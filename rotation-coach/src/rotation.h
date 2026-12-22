@@ -33,6 +33,11 @@ namespace rc
 		float                 Cooldown   = 0.0f; // base recharge in seconds; 0 = not tracked
 		bool                  Announce   = false; // cue the player when it comes off cooldown
 		std::vector<int>      Resets;             // skills whose recharge this one finishes (e.g. Banish -> Mighty Blow)
+		// Used by dynamic mode:
+		float                 Cast       = 0.75f; // rough time the cast takes, to predict what comes after it
+		std::string           To;                 // stance it leads to: a state name, "weapon" (back to the weapon) or "other" (weapon swap)
+		int                   CdFrom     = -1;    // recharge counts from this other skill's cast (Enter Forge <- Exit Forge)
+		bool                  CdFixed    = false; // recharge is not shortened by alacrity (weapon swap)
 	};
 
 	struct Step
@@ -51,6 +56,24 @@ namespace rc
 		float            Below   = 0.0f; // threshold in percent, where it applies
 		std::string      Text;
 		std::vector<int> Skills;
+	};
+
+	// Dynamic mode: per stance (weapon set, forge, ...) the skills in order of priority. The addon shows the first
+	// one that is ready instead of following a fixed list.
+	struct DynEntry
+	{
+		int              Skill = -1;
+		std::vector<int> With;               // instants pressed during it
+		int              NeedsRecent = -1;   // only right after this other skill (combos, second half of a flip skill)
+		float            RecentSec   = 6.0f;
+		std::string      Note;
+	};
+
+	struct DynState
+	{
+		std::vector<DynEntry> Priority;
+		int                   Filler   = -1;    // what to do while everything recharges (auto attack)
+		bool                  PerVisit = false; // each entry once per visit (Radiant Forge)
 	};
 
 	struct Rotation
@@ -74,6 +97,9 @@ namespace rc
 		// Name to show for a set: from 'set_names', else the set key with a capital letter.
 		std::string SetName(const std::string& aSet) const;
 		Alert              LowHealth;
+		std::map<std::string, DynState> Dyn; // stance name (= skill 'set') -> priorities; empty = no dynamic mode
+		std::string        DynStart;         // stance a fight starts in
+		bool HasDynamic() const { return !Dyn.empty(); }
 		std::vector<uint32_t>    Maps;     // prefer this rotation on these map IDs
 		std::vector<std::string> MapTypes; // ... or these kinds of map: instance, open, wvw, pvp
 
@@ -176,11 +202,21 @@ namespace rc
 		int   Lookahead     = 4;    // how many steps ahead a cast may match (resync after skipped steps)
 		float CooldownScale = 0.8f; // 0.8 = assume alacrity, 1.0 = no alacrity
 		bool  SkipRecharging = true; // also move past required steps whose skill is estimated to be recharging
+		bool  DynamicWanted  = false; // use the rotation's priorities when it has them (the addon turns this on)
+
+		// Dynamic mode is on: the steps come from the priorities and what is ready, not from the fixed list.
+		bool IsDynamic() const { return DynamicWanted && Rot && Rot->HasDynamic(); }
+		const std::string& DynamicState() const { return DState; }
 
 	private:
 		void  AdvanceTo(size_t aNewPos, uint64_t aNowMs, bool aCount = true);
 		void  RecordAdvance(size_t aOldPos, size_t aMatchedPos, uint64_t aNowMs);
-		void  NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed = false);
+		// Returns the skills for which this was a new cast (not a later hit or tick of one already counted).
+		std::vector<int> NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed = false);
+		float RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast) const;
+		void  Replan(uint64_t aNowMs);
+		void  DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed) const;
+		void  AfterAdvance(const Step& aDone, uint64_t aNowMs);
 		void  ExpirePresses(uint64_t aNowMs);
 		void  NoteWeapon(const Step& aDone);
 		bool  IsWeaponSet(const std::string& aSet) const;
@@ -207,6 +243,13 @@ namespace rc
 		std::vector<int>                               KeyMisses;      // presses in a row that got no report
 		std::vector<int>                               Unseen;       // per skill: times asked for and not done since last cast
 		FightStats                                     St;
+		// dynamic mode
+		std::string                                    DState;       // stance the player is in
+		std::string                                    DWeapon;      // weapon stance to return to from a kit
+		std::vector<bool>                              DUsed;        // per skill: used during this visit to the stance
+		std::vector<Step>                              Plan;         // predicted steps, Plan[0] = now
+		Step                                           PrevStep;     // the step done last
+		uint64_t                                       PlanAt = 0;
 		Mistake                                        Mis;
 		uint64_t                                       LastStatAdvance = 0;
 		std::unordered_map<uint32_t, std::vector<int>> IdToSkills;
