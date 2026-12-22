@@ -166,7 +166,7 @@ def spear_luminary(base):
     skills = {k: dict(v) for k, v in base["skills"].items() if k.startswith(keep)}
     skills["enter"]["to"] = "forge_long"
     skills.update({
-        "spear1": {"name": "Daybreaking Slash", "slot": "w1", "set": "spear", "cast": 0.6, "dedupe_ms": 300, "ids": [73055],
+        "spear1": {"name": "Daybreaking Slash", "slot": "w1", "set": "spear", "cast": 0.6, "dedupe_ms": 300, "ids": [73055, 72923],
                    "icon": "9CE5430CF8490EAC2512AAC1C8362DD24A65D428/3379124.png"},
         "spear2": {"name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "dyn_cd": 8, "ids": [72940],
                    "icon": "E1207948233A0CAC25B25F4B1240773719CC6838/3379125.png"},
@@ -252,7 +252,8 @@ def spear_luminary(base):
                     "ordered": True,
                     "priority": [
                         {"skill": "forge2a"}, {"skill": "forge2b"},
-                        {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"},
+                        {"skill": "forge1", "note": "Only hits with the hammer out: all five before the Staff"},
+                        {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"},
                         {"skill": "forge3", "note": "Symbol first, so the next skills combo"},
                         {"skill": "daring"},
                         {"skill": "forge4a"}, {"skill": "forge4b"},

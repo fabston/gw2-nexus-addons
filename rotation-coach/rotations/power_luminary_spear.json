@@ -58,7 +58,7 @@
     "effulgent": { "name": "Effulgent Stance", "slot": "util3", "set": "instant", "cd": 20, "ids": [ 76813 ], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
     "piercing": { "name": "Piercing Stance", "slot": "util2", "set": "instant", "dyn_cd": 10, "ids": [ 77078 ], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
     "daring": { "name": "Daring Advance", "slot": "elite", "set": "instant", "cd": 60, "announce": true, "cast": 0.75, "ids": [ 76687, 77198 ], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" },
-    "spear1": { "name": "Daybreaking Slash", "slot": "w1", "set": "spear", "cast": 0.6, "dedupe_ms": 300, "ids": [ 73055 ], "icon": "9CE5430CF8490EAC2512AAC1C8362DD24A65D428/3379124.png" },
+    "spear1": { "name": "Daybreaking Slash", "slot": "w1", "set": "spear", "cast": 0.6, "dedupe_ms": 300, "ids": [ 73055, 72923 ], "icon": "9CE5430CF8490EAC2512AAC1C8362DD24A65D428/3379124.png" },
     "spear2": { "name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "dyn_cd": 8, "ids": [ 72940 ], "icon": "E1207948233A0CAC25B25F4B1240773719CC6838/3379125.png" },
     "spear3": { "name": "Gleaming Disc", "slot": "w3", "set": "spear", "cast": 0.75, "dyn_cd": 12, "dedupe_ms": 1500, "ids": [ 72978 ], "icon": "0A7A6902DC73F1C8A50907DAAE080A3CA40BC44F/3379127.png" },
     "spear4": { "name": "Solar Storm", "slot": "w4", "set": "spear", "cast": 0.75, "dyn_cd": 15, "dedupe_ms": 4000, "ids": [ 73094 ], "icon": "D026ABCF610D6E9615A2F7BDB8716EAFB99AAAFB/3379128.png" },
@@ -111,7 +111,7 @@
         "priority": [
           { "skill": "forge2a" },
           { "skill": "forge2b" },
-          { "skill": "forge1" },
+          { "skill": "forge1", "note": "Only hits with the hammer out: all five before the Staff" },
           { "skill": "forge1" },
           { "skill": "forge1" },
           { "skill": "forge1" },
