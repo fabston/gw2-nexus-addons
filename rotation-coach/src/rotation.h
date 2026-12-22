@@ -38,6 +38,7 @@ namespace rc
 		std::string           To;                 // stance it leads to: a state name, "weapon" (back to the weapon) or "other" (weapon swap)
 		int                   CdFrom     = -1;    // recharge counts from this other skill's cast (Enter Forge <- Exit Forge)
 		bool                  CdFixed    = false; // recharge is not shortened by alacrity (weapon swap)
+		float                 DynCooldown = 0.0f; // recharge used only by dynamic mode, where every skill needs one
 	};
 
 	struct Step
@@ -65,6 +66,7 @@ namespace rc
 		int              Skill = -1;
 		std::vector<int> With;               // instants pressed during it
 		int              NeedsRecent = -1;   // only right after this other skill (combos, second half of a flip skill)
+		bool             Once        = false; // once per visit to the stance (skills with no known recharge)
 		float            RecentSec   = 6.0f;
 		std::string      Note;
 	};
@@ -214,6 +216,7 @@ namespace rc
 		// Returns the skills for which this was a new cast (not a later hit or tick of one already counted).
 		std::vector<int> NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed = false);
 		float RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast) const;
+		float BaseCooldown(int aSkill) const; // the file's recharge, or the dynamic-only one while dynamic mode is on
 		void  Replan(uint64_t aNowMs);
 		void  DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed) const;
 		void  AfterAdvance(const Step& aDone, uint64_t aNowMs);

@@ -100,6 +100,8 @@ class Builder:
             fetch_skills([self.cache[i].get("flip_skill") for i in kit.values() if i in self.cache], self.cache)
 
         self.skills = {}      # key -> definition
+        self.recharge = {}    # key -> the API's recharge, whether or not it ends up tracked
+        self.chains = {}      # weapon set -> ids of its auto-attack chain
         self.context = None   # ("weapon", "Greatsword") or ("kit", "forge")
         self.weapon = None    # last weapon context, to return to after a kit
         self.weapons = []
@@ -112,6 +114,7 @@ class Builder:
         if group == "instant" or alias:  # the API lists some skills under two IDs
             ids += [s["id"] for s in self.cache.values()
                     if s["name"] == skill["name"] and s["id"] != skill_id and s.get("slot") == skill.get("slot")]
+        self.recharge.setdefault(key, recharge(skill))
         entry = {"name": skill["name"], "slot": slot, "set": group}
         if with_cd and recharge(skill) >= (3 if slot.startswith("w") else 10):
             entry["cd"] = recharge(skill)
@@ -140,6 +143,12 @@ class Builder:
             group = main.lower()
         if not base:
             sys.exit("No skill %s in %s." % (slot, name))
+        if index == 1 and kind == "weapon" and group not in self.chains:
+            chain, at = [], base
+            while at and at in self.cache and at not in chain:
+                chain.append(at)
+                at = self.cache[at].get("next_chain")
+            self.chains[group] = chain
 
         # the same slot again right away means the next skill of its chain, or its flip skill
         previous = self.last.get((self.context, index))
@@ -202,7 +211,8 @@ class Builder:
         if not text:
             return []
         if low in ("swap", "weapon swap", "swap weapon", "swap weapons"):
-            self.skills.setdefault("swap", {"name": "Weapon Swap", "slot": "swap", "set": "swap", "ids": ["weapon_swap"], "detect": "both", "icon": ""})
+            self.skills.setdefault("swap", {"name": "Weapon Swap", "slot": "swap", "set": "swap", "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": True,
+                                            "ids": ["weapon_swap"], "detect": "both", "icon": ""})
             self.last = {}
             other = [w for w in self.weapon_names if w != self.weapon]
             if other:
@@ -218,10 +228,16 @@ class Builder:
             self.last = {}
             if m.group(1) == "enter":
                 self.context = ("kit", name)
-                return [self.define("enter_" + name, kit["enter"], "f4", name, "both")]
+                key = self.define("enter_" + name, kit["enter"], "f4", name, "both")
+                self.define("exit_" + name, kit["exit"], "f4", name, "both")
+                self.skills[key].update({"cast": 0.1, "to": name, "cd": 10, "cd_from": "exit_" + name})
+                self.skills["exit_" + name].update({"cast": 0.1, "to": "weapon"})
+                return [key]
             if self.weapon:
                 self.context = ("weapon", self.weapon)
-            return [self.define("exit_" + name, kit["exit"], "f4", name, "both")]
+            key = self.define("exit_" + name, kit["exit"], "f4", name, "both")
+            self.skills[key].update({"cast": 0.1, "to": "weapon"})
+            return [key]
 
         # a full skill name wins over reading its first word as a weapon ("Sword of Justice")
         if any(sk["name"].lower() == low for sk in self.cache.values()):
@@ -268,6 +284,93 @@ class Builder:
         return steps
 
 
+def build_dynamic(builder, sequence):
+    """Priorities for dynamic mode, derived from the guide's order: within each weapon or kit, skills are ranked
+    by where the guide first uses them. Auto-attack chains become the filler shown while everything recharges."""
+    skills = builder.skills
+    weapons = builder.weapons
+    states, order = {}, []
+
+    def state(name):
+        if name not in states:
+            states[name] = {"priority": []}
+            order.append(name)
+        return states[name]
+
+    def add(stance, key, step=None, after=None):
+        entries = state(stance)["priority"]
+        entry = next((e for e in entries if e["skill"] == key), None)
+        if not entry:
+            entry = {"skill": key}
+            if after:
+                entry.update({"after": after, "within": 5})
+            definition = skills[key]
+            if not definition.get("cd") and not definition.get("dyn_cd") and not after and not definition.get("to"):
+                entry["once"] = True  # no known recharge: once per visit, so it is not offered over and over
+            entries.append(entry)
+        for extra in (step or {}).get("with", []):
+            if extra not in entry.setdefault("with", []):
+                entry["with"].append(extra)
+        return entry
+
+    current = next((skills[s["skill"]]["set"] for s in sequence if skills[s["skill"]]["set"] in weapons), weapons[0] if weapons else None)
+    if not current:
+        return None
+    start, weapon = current, current
+    previous = None
+    for position, step in enumerate(sequence):
+        key = step["skill"]
+        definition = skills[key]
+        group = definition["set"]
+        if key == "swap":
+            add(current, key, step)
+            ahead = next((skills[s["skill"]]["set"] for s in sequence[position + 1:] if skills[s["skill"]]["set"] in weapons), None)
+            current = weapon = ahead or next((w for w in weapons if w != weapon), weapon)
+        elif definition.get("to") == "weapon":
+            add(current, key, step)
+            state(current)["per_visit"] = True
+            current = weapon
+        elif definition.get("to"):
+            add(current, key, step)
+            current = definition["to"]
+        elif group == "instant":
+            add(current, key, step)
+        else:
+            current = group
+            if group in weapons:
+                weapon = group
+            if definition["slot"] == "w1" and group in weapons:
+                # part of the auto-attack chain: that is the filler. Instants pressed during it stand on their own.
+                for extra in step.get("with", []):
+                    add(current, extra)
+            else:
+                same_slot = previous and skills[previous]["set"] == group and skills[previous]["slot"] == definition["slot"] and previous != key
+                add(current, key, step, after=previous if same_slot else None)
+        previous = key
+
+    # every weapon gets its auto-attack chain as filler, whether or not the guide mentions slot 1
+    for group in weapons:
+        if group in builder.chains:
+            continue
+        table = next((w for n, w in builder.prof["weapons"].items() if n.lower() == group), None)
+        at = next((x["id"] for x in table["skills"] if x["slot"] == "Weapon_1"), None) if table else None
+        chain = []
+        fetch_skills([at] if at else [], builder.cache)
+        while at and at in builder.cache and at not in chain:
+            chain.append(at)
+            at = builder.cache[at].get("next_chain")
+            fetch_skills([at] if at else [], builder.cache)
+        builder.chains[group] = chain
+
+    for group, chain in builder.chains.items():
+        if group in states and chain:
+            first = builder.cache[chain[0]]
+            skills["auto_" + group] = {"name": group.capitalize() + " auto attack", "slot": "w1", "set": group, "cast": 0.6, "dedupe_ms": 300,
+                                       "ids": chain, "icon": first["icon"].split("/file/")[1]}
+            states[group]["filler"] = "auto_" + group
+    return {"start": start, "states": {name: states[name] for name in order}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--name", required=True, help="rotation name shown in the addon")
@@ -298,9 +401,23 @@ def main():
             cooldown = builder.skills[key].get("cd")
             if cooldown and key in last_seen and (position - last_seen[key]) < cooldown * 0.6:
                 del builder.skills[key]["cd"]
+                builder.skills[key]["dyn_cd"] = cooldown
                 print("Note: %s is used again after %d steps; its %ss recharge is not tracked." %
                       (builder.skills[key]["name"], position - last_seen[key], cooldown), file=sys.stderr)
             last_seen[key] = position
+
+    # Dynamic mode needs a recharge for every skill it ranks. Where one is known but not tracked for the fixed
+    # order, keep it as a dynamic-only value.
+    for key, definition in builder.skills.items():
+        known = builder.recharge.get(key, 0)
+        # a very short listed recharge is an ammunition or chain timer, not something to rank by
+        if known < (2 if definition["slot"].startswith("w") else 5):
+            known = 0
+        if known and not definition.get("cd") and not definition.get("dyn_cd"):
+            definition["dyn_cd"] = known
+        if definition["set"] == "instant":
+            definition.setdefault("cast", 0.1)
+    dynamic = build_dynamic(builder, steps + (loop_steps if loop_steps is not steps else []))
 
     out = {
         "name": args.name,
@@ -314,6 +431,8 @@ def main():
         "opener": steps,
         "loop": loop_steps,
     }
+    if dynamic:
+        out["dynamic"] = dynamic
     heal = builder.bar[0]
     if heal:
         key = builder.define("heal", heal, "heal", "instant", "both", True)

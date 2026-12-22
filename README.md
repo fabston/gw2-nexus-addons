@@ -32,10 +32,12 @@ It only displays information. It never presses keys or sends input to the game.
 - **Utility slots are worked out from your key presses.** The game does not tell addons which utility skill is in which slot,
   so the addon watches which utility key you press when a utility skill goes off or is due, and after a couple of times
   moves the skill to that slot (a message says so). The Skill keys tab shows the result and lets you set it by hand.
-- **Dynamic mode** (General tab, on by default where a rotation has priorities; Power Luminary does): the overlay no longer
+- **Dynamic mode** (General tab, on by default; all four shipped builds have priorities): the overlay no longer
   follows a fixed list. For the weapon or Forge you are in, it shows the highest-priority skill that is ready and predicts
   what follows. It adapts when you skip a skill or one is recharging, and shows auto attacks while everything recharges.
   Readiness is estimated from your own casts. Turn it off to follow the guide's fixed order step by step.
+  Power Luminary's priorities were written by hand from GuildJen's notes. For the other three the converter ranks each
+  weapon's skills by where the guide first uses them, which is a starting point, not a tuned priority list.
 - **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
   in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a
   running health estimate and warns when that is low.
@@ -83,6 +85,7 @@ python3 tools/make_rotation.py --name "My build" --source <guide link> --code "[
   --rotation rotation.txt -o my_build.json
 ```
 
+The generated file also contains priorities for dynamic mode, derived from the order of the guide's lines.
 Run it with `--help` for the shorthand it understands and for `--kit` (shrouds, forges, kits). The output is a starting
 point: copy it into the `rotations` folder, mark steps you do not always use as `"optional": true`, and check it in game.
 

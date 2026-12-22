@@ -19,16 +19,16 @@
     "Hammer F1 > 2 > 5 > 2 > 3 > 4 > 111 > F1 > 2 > Swap"
   ],
   "skills": {
-    "bull_s_charge": { "name": "Bull's Charge", "slot": "util2", "set": "instant", "cd": 24, "ids": [ 14516 ], "detect": "both", "icon": "EE6EF3D05F08D37DF97BA5C657CE191D4C904904/104140.png" },
+    "bull_s_charge": { "name": "Bull's Charge", "slot": "util2", "set": "instant", "cd": 24, "ids": [ 14516 ], "detect": "both", "icon": "EE6EF3D05F08D37DF97BA5C657CE191D4C904904/104140.png", "cast": 0.1 },
     "hammer_4a": { "name": "Staggering Blow", "slot": "w4", "set": "hammer", "cd": 18, "ids": [ 14359 ], "icon": "1E4BD7F1F66B0F2406252467804878E3365F292D/103085.png" },
-    "f1_hammer": { "name": "Earthshaker", "slot": "f1", "set": "hammer", "ids": [ 14387, 14512, 40601 ], "detect": "both", "icon": "B8D91A691871E4EA40645E2DE8F0452643263E9E/103181.png" },
-    "hammer_2a": { "name": "Fierce Blow", "slot": "w2", "set": "hammer", "ids": [ 14386 ], "icon": "02B0015D214FCAA0241650DFC46D933CEEEE6018/104115.png" },
+    "f1_hammer": { "name": "Earthshaker", "slot": "f1", "set": "hammer", "ids": [ 14387, 14512, 40601 ], "detect": "both", "icon": "B8D91A691871E4EA40645E2DE8F0452643263E9E/103181.png", "dyn_cd": 8 },
+    "hammer_2a": { "name": "Fierce Blow", "slot": "w2", "set": "hammer", "ids": [ 14386 ], "icon": "02B0015D214FCAA0241650DFC46D933CEEEE6018/104115.png", "dyn_cd": 6 },
     "hammer_5a": { "name": "Backbreaker", "slot": "w5", "set": "hammer", "cd": 25, "ids": [ 14511 ], "icon": "3FB1611D020DAE0C082558D346BBF91148E2E223/103086.png" },
     "hammer_3a": { "name": "Hammer Shock", "slot": "w3", "set": "hammer", "cd": 8, "ids": [ 14482 ], "icon": "D378332B719ED07509EABBCDA3D96C5ABFC116D6/103256.png" },
-    "swap": { "name": "Weapon Swap", "slot": "swap", "set": "swap", "ids": [ "weapon_swap" ], "detect": "both", "icon": "" },
-    "f1_dagger": { "name": "Breaching Strike", "slot": "f1", "set": "dagger", "ids": [ 45252, 69297, 69433 ], "detect": "both", "icon": "48B836AE01C6EC0D0A0A0680D23834960D556A7E/1770661.png" },
+    "swap": { "name": "Weapon Swap", "slot": "swap", "set": "swap", "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": [ "weapon_swap" ], "detect": "both", "icon": "" },
+    "f1_dagger": { "name": "Breaching Strike", "slot": "f1", "set": "dagger", "ids": [ 45252, 69297, 69433 ], "detect": "both", "icon": "48B836AE01C6EC0D0A0A0680D23834960D556A7E/1770661.png", "dyn_cd": 8 },
     "dagger_2a": { "name": "Aura Slicer", "slot": "w2", "set": "dagger", "cd": 6, "ids": [ 46233 ], "icon": "233BB2173EF200F430971FC8E9FE4F94A524DF77/1770655.png" },
-    "dagger_4a": { "name": "Crushing Blow", "slot": "w4", "set": "dagger", "ids": [ 14518 ], "icon": "53DD40AE0BFA70045A054E30516CC054ECA73E15/103149.png" },
+    "dagger_4a": { "name": "Crushing Blow", "slot": "w4", "set": "dagger", "ids": [ 14518 ], "icon": "53DD40AE0BFA70045A054E30516CC054ECA73E15/103149.png", "dyn_cd": 12 },
     "dagger_5a": { "name": "Tremor", "slot": "w5", "set": "dagger", "cd": 18, "ids": [ 14415 ], "icon": "60B9CD0D66AAA817ACF9F250B33391A0157D1BFE/103287.png" },
     "dagger_3a": { "name": "Disrupting Stab", "slot": "w3", "set": "dagger", "cd": 12, "ids": [ 44937 ], "icon": "BD4E59A7AD2031F0090FF30C0307A0A8FA942FF3/1770656.png" },
     "dagger_1a": { "name": "Precise Cut", "slot": "w1", "set": "dagger", "ids": [ 42745 ], "icon": "F6A025001C9107083B0671ECD05CB675B14C55CA/1770652.png" },
@@ -37,6 +37,8 @@
     "hammer_1a": { "name": "Hammer Swing", "slot": "w1", "set": "hammer", "ids": [ 14358 ], "icon": "C3BAD7D3D29FB64654985F0AB8FEA7713BE375E9/103178.png" },
     "hammer_1b": { "name": "Hammer Bash", "slot": "w1", "set": "hammer", "ids": [ 14384 ], "icon": "2D1D0B576D78A4B16A390BB035D1D9B34BB2D2C7/103179.png" },
     "hammer_1c": { "name": "Hammer Smash", "slot": "w1", "set": "hammer", "ids": [ 14385 ], "icon": "54427BAB97B2DED3682BF1FAD37605AA66FA4009/103180.png" },
+    "auto_dagger": { "name": "Dagger auto attack", "slot": "w1", "set": "dagger", "cast": 0.6, "dedupe_ms": 300, "ids": [ 42745, 40560, 40275 ], "icon": "F6A025001C9107083B0671ECD05CB675B14C55CA/1770652.png" },
+    "auto_hammer": { "name": "Hammer auto attack", "slot": "w1", "set": "hammer", "cast": 0.6, "dedupe_ms": 300, "ids": [ 14358, 14384, 14385 ], "icon": "C3BAD7D3D29FB64654985F0AB8FEA7713BE375E9/103178.png" },
     "heal": { "name": "Defiant Stance", "slot": "heal", "set": "instant", "cd": 30, "ids": [ 21815 ], "detect": "both", "icon": "29C39009CD5230764480DC2404E740A49898AFA0/699533.png" }
   },
   "opener": [
@@ -75,6 +77,34 @@
     { "skill": "hammer_2a" },
     { "skill": "swap", "line_end": true }
   ],
+  "dynamic": {
+    "start": "hammer",
+    "states": {
+      "hammer": {
+        "priority": [
+          { "skill": "bull_s_charge" },
+          { "skill": "hammer_4a" },
+          { "skill": "f1_hammer" },
+          { "skill": "hammer_2a" },
+          { "skill": "hammer_5a" },
+          { "skill": "hammer_3a" },
+          { "skill": "swap" }
+        ],
+        "filler": "auto_hammer"
+      },
+      "dagger": {
+        "priority": [
+          { "skill": "f1_dagger" },
+          { "skill": "dagger_2a" },
+          { "skill": "dagger_4a" },
+          { "skill": "dagger_5a" },
+          { "skill": "dagger_3a" },
+          { "skill": "swap" }
+        ],
+        "filler": "auto_dagger"
+      }
+    }
+  },
   "alerts": {
     "low_health": {
       "below": 40,

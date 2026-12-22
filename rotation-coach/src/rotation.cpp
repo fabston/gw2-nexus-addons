@@ -80,6 +80,7 @@ namespace rc
 				s.Cast     = j.value("cast", 0.75f);
 				s.To       = j.value("to", std::string());
 				s.CdFixed  = j.value("cd_fixed", false);
+				s.DynCooldown = j.value("dyn_cd", 0.0f);
 
 				std::string detect = j.value("detect", std::string("combat"));
 				s.DetectMode = detect == "key" ? Detect::Key : detect == "both" ? Detect::Both : Detect::Combat;
@@ -141,6 +142,7 @@ namespace rc
 						{
 							entry.Note      = e.value("note", std::string());
 							entry.RecentSec = e.value("within", 6.0f);
+							entry.Once      = e.value("once", false);
 							if (e.contains("after") && !find(e["after"].get<std::string>(), entry.NeedsRecent)) { return false; }
 							if (e.contains("with"))
 							{
@@ -301,18 +303,26 @@ namespace rc
 	float Engine::RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast) const
 	{
 		const Skill& skill = Rot->Skills[aSkill];
-		if (skill.Cooldown <= 0.0f) { return 0.0f; }
-		float    cooldown = skill.CdFixed ? skill.Cooldown : EffectiveCooldown(aSkill);
+		float    base     = BaseCooldown(aSkill);
+		if (base <= 0.0f) { return 0.0f; }
+		float    cooldown = skill.CdFixed ? base : EffectiveCooldown(aSkill);
 		uint64_t from     = aLastCast[skill.CdFrom >= 0 ? skill.CdFrom : aSkill];
 		if (!from) { return 0.0f; }
 		float elapsed = aTimeMs > from ? (float)(aTimeMs - from) / 1000.0f : 0.0f;
 		return cooldown > elapsed ? cooldown - elapsed : 0.0f;
 	}
 
+	float Engine::BaseCooldown(int aSkill) const
+	{
+		const Skill& skill = Rot->Skills[aSkill];
+		if (skill.Cooldown > 0.0f) { return skill.Cooldown; }
+		return IsDynamic() ? skill.DynCooldown : 0.0f;
+	}
+
 	float Engine::EffectiveCooldown(int aSkill) const
 	{
 		if (!Rot || aSkill < 0 || (size_t)aSkill >= LearnedCd.size()) { return 0.0f; }
-		float base = Rot->Skills[aSkill].Cooldown;
+		float base = BaseCooldown(aSkill);
 		if (base <= 0.0f) { return 0.0f; }
 		return LearnedCd[aSkill] > 0.0f ? LearnedCd[aSkill] : base * CooldownScale;
 	}
@@ -328,7 +338,7 @@ namespace rc
 			{
 				// Two casts in a row that are about one recharge apart show what the recharge really is right now
 				// (alacrity, traits). Shorter gaps are resets, longer ones mean the skill sat unused.
-				float base = Rot->Skills[skill].Cooldown;
+				float base = BaseCooldown(skill);
 				bool  own  = Rot->Skills[skill].CdFrom < 0 && !Rot->Skills[skill].CdFixed; // its own casts say something about its recharge
 				if (own && base > 0.0f && LastCast[skill])
 				{
@@ -396,18 +406,21 @@ namespace rc
 			const DynState& stance = found->second;
 
 			const DynEntry* pick    = nullptr;
+			float           pickWait = 0.0f;
 			const DynEntry* soonest = nullptr;
 			float           wait    = 1e9f;
 			for (const DynEntry& entry : stance.Priority)
 			{
-				if (stance.PerVisit && used[entry.Skill]) { continue; }
+				if ((stance.PerVisit || entry.Once) && used[entry.Skill]) { continue; }
 				if (entry.NeedsRecent >= 0)
 				{
 					uint64_t before = last[entry.NeedsRecent];
 					if (!before || t < before || (float)(t - before) > entry.RecentSec * 1000.0f) { continue; }
+					if (last[entry.Skill] >= before) { continue; } // already used since: a follow-up fires once per lead-in
 				}
 				float left = RemainingAt(entry.Skill, t, last);
-				if (left <= 0.3f) { pick = &entry; break; }
+				// A higher priority that is back within a second is worth the short wait over taking a lower one.
+				if (left <= 1.0f) { pick = &entry; pickWait = left; break; }
 				if (left < wait) { wait = left; soonest = &entry; }
 			}
 
@@ -417,6 +430,7 @@ namespace rc
 			if (pick)
 			{
 				skill = pick->Skill; with = pick->With; note = pick->Note;
+				t += (uint64_t)(pickWait * 1000.0f);
 				fillers = 0;
 			}
 			else if (!soonest) { break; } // nothing left to do in this stance

@@ -39,6 +39,35 @@ int main(int argc, char** argv)
 			walk.Skip(1000 + i);
 		}
 		printf("ok   %s  (%zu skills, %zu + %zu steps)\n", argv[1], rot.Skills.size(), rot.Opener.size(), rot.Loop.size());
+
+		if (rot.HasDynamic())
+		{
+			// dynamic mode: play 60 steps by always doing what it suggests; it must never run dry or get stuck on one skill
+			rc::Engine dyn;
+			dyn.DynamicWanted = true;
+			dyn.SetRotation(&rot);
+			uint64_t now = 1000000;
+			dyn.SmartRestart(now, true);
+			std::string line;
+			int same = 0, worst = 0, previous = -1;
+			for (int i = 0; i < 60; i++)
+			{
+				const rc::Step* step = dyn.StepAt(dyn.Position());
+				if (!step) { printf("FAIL %s: dynamic plan ran dry after %d steps\n", argv[1], i); return 1; }
+				if (i < 26) { line += (i ? " " : "") + rot.Skills[step->Skill].Key; }
+				bool filler = false; // auto attacks while everything recharges may repeat; anything else must not
+				for (const auto& state : rot.Dyn) { filler |= state.second.Filler == step->Skill; }
+				same = (step->Skill == previous && !filler) ? same + 1 : 0;
+				if (same > worst) { worst = same; }
+				previous = step->Skill;
+				float cast = rot.Skills[step->Skill].Cast;
+				now += (uint64_t)(dyn.Remaining(step->Skill, now) * 1000.0f); // wait if it is shown with a countdown
+				now += (uint64_t)((cast > 0.1f ? cast : 0.1f) * 1000.0f);
+				dyn.Skip(now);
+			}
+			printf("     dynamic: %s ...\n", line.c_str());
+			if (worst >= 6) { printf("FAIL %s: dynamic mode suggested the same skill %d times in a row\n", argv[1], worst + 1); return 1; }
+		}
 		return 0;
 	}
 
