@@ -5,6 +5,7 @@
   "specialization": 81,
 
   "weapons": ["gs", "hammer"],
+  "set_names": { "gs": "Greatsword", "hammer": "Hammer", "forge": "Radiant Forge" },
 
   "alerts": {
     "low_health": { "below": 40, "text": "LOW HEALTH", "skills": ["heal", "f2"] }
@@ -21,7 +22,11 @@
     "  'cd': base recharge in seconds. Only set it where the number is reliable: optional steps with a 'cd'",
     "  are skipped automatically while they recharge, and instants show a countdown.",
     "weapons: which 'set' names are weapon sets, so a restart can begin on the weapon you are holding.",
+    "  'announce': true plays a chime and shows a line when the skill comes off cooldown.",
+    "maps / map_types (optional, top level): with several rotations for one elite spec, the one listing the",
+    "  current map ID in 'maps', or its kind in 'map_types' (instance, open, wvw, pvp), is picked first.",
     "alerts.low_health: below this health percent the overlay flashes and suggests these skills.",
+    "  'line_end': true ends a row in the 'Show full rotation' view, so rows match the guide's lines.",
     "The 'opener' runs once, then 'loop' repeats until you leave combat.",
     "Here the opener is GuildJen's four-line example exactly. The loop is the same four lines, with the",
     "long-cooldown skills (elite, Greatsword 5) and Forge 3 marked optional, as the guide's notes describe."
@@ -57,7 +62,7 @@
     "f3":        { "name": "Radiant Courage",      "slot": "f3",    "set": "instant", "cd": 45, "ids": [78358, 78770], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },
     "effulgent": { "name": "Effulgent Stance",     "slot": "util3", "set": "instant", "cd": 20, "ids": [76813], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
     "piercing":  { "name": "Piercing Stance",      "slot": "util2", "set": "instant", "ids": [77078], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
-    "daring":    { "name": "Daring Advance",       "slot": "elite", "set": "instant", "cd": 60, "ids": [76687, 77198], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" }
+    "daring":    { "name": "Daring Advance",       "slot": "elite", "set": "instant", "cd": 60, "announce": true, "ids": [76687, 77198], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" }
   },
 
   "_guildjen_full_rotation_example": [
@@ -73,7 +78,7 @@
     {"skill": "gs2", "with": ["effulgent", "f1", "f2"], "note": "Press the instants during the spin"},
     {"skill": "daring"},
     {"skill": "gs5", "with": ["f3"]},
-    {"skill": "enter", "note": "Enter while a symbol is still up"},
+    {"skill": "enter", "note": "Enter while a symbol is still up", "line_end": true},
 
     {"skill": "forge3"},
     {"skill": "forge4a"},
@@ -83,7 +88,7 @@
     {"skill": "exit"},
     {"skill": "gs2"},
     {"skill": "gs4"},
-    {"skill": "swap"},
+    {"skill": "swap", "line_end": true},
 
     {"skill": "ham2"},
     {"skill": "ham4"},
@@ -92,7 +97,7 @@
     {"skill": "ham1a"},
     {"skill": "ham1b"},
     {"skill": "ham1c", "note": "Finish the chain for the symbol"},
-    {"skill": "enter", "with": ["piercing"], "note": "Piercing Stance right after entering"},
+    {"skill": "enter", "with": ["piercing"], "note": "Piercing Stance right after entering", "line_end": true},
 
     {"skill": "forge3"},
     {"skill": "forge4a"},
@@ -101,7 +106,7 @@
     {"skill": "forge2b", "note": "Always finish the Forge on 2"},
     {"skill": "exit"},
     {"skill": "ham2"},
-    {"skill": "swap"}
+    {"skill": "swap", "line_end": true}
   ],
 
   "loop": [
@@ -110,7 +115,7 @@
     {"skill": "gs2", "with": ["effulgent", "f1", "f2"], "note": "Press the instants during the spin"},
     {"skill": "daring", "optional": true, "note": "Elite - only when it is ready"},
     {"skill": "gs5", "with": ["f3"], "optional": true, "note": "Only when it is ready"},
-    {"skill": "enter", "note": "Enter while a symbol is still up"},
+    {"skill": "enter", "note": "Enter while a symbol is still up", "line_end": true},
 
     {"skill": "forge3", "optional": true, "note": "Skip if a long symbol is already down"},
     {"skill": "forge4a"},
@@ -120,7 +125,7 @@
     {"skill": "exit"},
     {"skill": "gs2"},
     {"skill": "gs4"},
-    {"skill": "swap"},
+    {"skill": "swap", "line_end": true},
 
     {"skill": "ham2"},
     {"skill": "ham4"},
@@ -129,7 +134,7 @@
     {"skill": "ham1a"},
     {"skill": "ham1b"},
     {"skill": "ham1c", "note": "Finish the chain for the symbol"},
-    {"skill": "enter", "with": ["piercing"], "note": "Piercing Stance right after entering"},
+    {"skill": "enter", "with": ["piercing"], "note": "Piercing Stance right after entering", "line_end": true},
 
     {"skill": "forge3", "optional": true, "note": "Skip if a long symbol is already down"},
     {"skill": "forge4a"},
@@ -138,6 +143,6 @@
     {"skill": "forge2b", "note": "Always finish the Forge on 2"},
     {"skill": "exit"},
     {"skill": "ham2"},
-    {"skill": "swap"}
+    {"skill": "swap", "line_end": true}
   ]
 }

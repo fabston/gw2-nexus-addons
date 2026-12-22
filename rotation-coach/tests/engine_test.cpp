@@ -190,6 +190,87 @@ int main(int argc, char** argv)
 		CHECK(s.Position() == 0);
 	}
 
+	// --- fight report, mistakes, learned cooldowns, never-detected skills
+	{
+		rc::Engine f;
+		f.SetRotation(&rot);
+		uint64_t n = 900000;
+		CHECK(f.OnCombat(9146, n) == rc::Match::Advanced);          // gs4
+		CHECK(f.OnCombat(9080, n += 1000) == rc::Match::Advanced);  // gs3
+		CHECK(f.Stats().Steps == 2 && f.Stats().InOrder == 2 && f.Stats().Streak == 2);
+		CHECK(f.LastMistake().Skill == -1);
+
+		// Whirling Wrath is skipped: the player goes straight to Daring Advance
+		CHECK(f.OnCombat(76687, n += 4000) == rc::Match::Advanced);
+		CHECK(f.Stats().SkippedRequired == 1 && f.Stats().Streak == 0 && f.Stats().BestStreak == 2);
+		CHECK(f.LastMistake().Skill >= 0 && rot.Skills[f.LastMistake().Skill].Key == "gs2");
+		CHECK(f.Stats().LongestGapMs == 4000 && rot.Skills[f.Stats().LongestGapSkill].Key == "daring");
+
+		// the gs2 step had three instants and gs5 had one; none were pressed and none were recharging
+		CHECK(f.Stats().InstantsMissed == 3);
+		CHECK(f.OnCombat(9147, n += 1000) == rc::Match::Advanced);  // gs5
+		CHECK(f.OnCombat(77073, n += 1000) == rc::Match::Advanced); // enter
+		CHECK(f.Stats().InstantsMissed == 4 && f.Stats().InstantsDone == 0);
+
+		rc::FightStats report = f.TakeStats();
+		CHECK(report.Steps == 5 && report.InOrder == 4);
+		CHECK(f.Stats().Steps == 0);
+
+		// asked for three times and never seen at all -> flagged
+		CHECK(f.NeverDetected().empty());
+		for (int round = 0; round < 3; round++)
+		{
+			f.Reset();
+			f.OnCombat(9146, n += 20000);
+			f.OnCombat(9080, n += 1000);
+			f.OnCombat(76687, n += 70000);                           // skips gs2 again
+			f.OnCombat(9147, n += 1000);
+			f.OnCombat(77073, n += 1000);
+		}
+		bool flagged = false;
+		for (int skill : f.NeverDetected()) { flagged |= rot.Skills[skill].Key == "gs2"; }
+		CHECK(flagged);
+
+		// learned cooldown: Daring Advance is 60s base (48s assumed). Two casts 50s apart teach 50s.
+		rc::Engine c;
+		c.SetRotation(&rot);
+		int daring = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "daring") { daring = (int)i; } }
+		CHECK(c.EffectiveCooldown(daring) == 48.0f);
+		c.OnCombat(76687, 1000000);
+		c.OnCombat(76687, 1050000);
+		CHECK(c.EffectiveCooldown(daring) == 50.0f);
+		c.OnCombat(76687, 1050000 + 200000);                        // sat unused for ages: teaches nothing
+		CHECK(c.EffectiveCooldown(daring) == 50.0f);
+		c.OnCombat(76687, 1250000 + 10000);                         // 10s later: a reset, not a recharge
+		CHECK(c.EffectiveCooldown(daring) == 50.0f);
+
+		// which skill a key press is expected to be, for learning IDs
+		rc::Engine k;
+		k.SetRotation(&rot);
+		CHECK(rot.Skills[k.ExpectedSkillForSlot("w4")].Key == "gs4");
+		CHECK(k.ExpectedSkillForSlot("w5") == -1);
+		CHECK(k.IsKnownId(9146) && !k.IsKnownId(424242));
+	}
+
+	// --- the "step you just did" only exists after a real step
+	{
+		rc::Engine v;
+		v.SetRotation(&rot);
+		CHECK(v.PreviousPosition() == -1);
+		v.OnCombat(9146, 3000000);
+		CHECK(v.PreviousPosition() == 0);
+		for (int i = 0; i < 30; i++) { v.Skip(3000000); }      // now at the start of the loop
+		v.SmartRestart(3000000 + 500000);
+		CHECK(v.PreviousPosition() == -1);                     // restart: no leftover "Swap" in front of Greatsword 4
+		CHECK(rot.Opener[5].LineEnd && rot.Opener[14].LineEnd && !rot.Opener[0].LineEnd);
+	}
+
+	// --- display names for sets
+	CHECK(rot.SetName("gs") == "Greatsword");
+	CHECK(rot.SetName("forge") == "Radiant Forge");
+	CHECK(rot.SetName("axe") == "Axe"); // not listed: capitalised key
+
 	// --- alert definition
 	CHECK(rot.LowHealth.Enabled && rot.LowHealth.Below == 40.0f && rot.LowHealth.Skills.size() == 2);
 

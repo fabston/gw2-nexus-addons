@@ -26,6 +26,7 @@ namespace rc
 			{
 				step.Note     = j.value("note", std::string());
 				step.Optional = j.value("optional", false);
+				step.LineEnd  = j.value("line_end", false);
 				if (j.contains("with"))
 				{
 					for (const json& w : j["with"])
@@ -70,6 +71,7 @@ namespace rc
 				s.Icon     = j.value("icon", std::string());
 				s.DedupeMs = j.value("dedupe_ms", 800u);
 				s.Cooldown = j.value("cd", 0.0f);
+				s.Announce = j.value("announce", false);
 
 				std::string detect = j.value("detect", std::string("combat"));
 				s.DetectMode = detect == "key" ? Detect::Key : detect == "both" ? Detect::Both : Detect::Combat;
@@ -91,6 +93,18 @@ namespace rc
 			if (!ParseSteps(root.value("loop", json()), index, Loop, aError)) { return false; }
 			if (Opener.empty() && Loop.empty()) { aError = "rotation has no steps"; return false; }
 
+			if (root.contains("maps"))
+			{
+				for (const json& m : root["maps"]) { Maps.push_back(m.get<uint32_t>()); }
+			}
+			if (root.contains("map_types"))
+			{
+				for (const json& m : root["map_types"]) { MapTypes.push_back(m.get<std::string>()); }
+			}
+			if (root.contains("set_names") && root["set_names"].is_object())
+			{
+				for (auto it = root["set_names"].begin(); it != root["set_names"].end(); ++it) { SetNames[it.key()] = it.value().get<std::string>(); }
+			}
 			if (root.contains("weapons"))
 			{
 				for (const json& w : root["weapons"]) { Weapons.push_back(w.get<std::string>()); }
@@ -120,6 +134,15 @@ namespace rc
 		return true;
 	}
 
+	std::string Rotation::SetName(const std::string& aSet) const
+	{
+		auto it = SetNames.find(aSet);
+		if (it != SetNames.end()) { return it->second; }
+		std::string name = aSet;
+		if (!name.empty() && name[0] >= 'a' && name[0] <= 'z') { name[0] = (char)(name[0] - 'a' + 'A'); }
+		return name;
+	}
+
 	void Engine::SetRotation(const Rotation* aRotation)
 	{
 		Rot = aRotation;
@@ -134,6 +157,10 @@ namespace rc
 		size_t count = Rot ? Rot->Skills.size() : 0;
 		LastSeen.assign(count, 0);
 		LastCast.assign(count, 0);
+		LearnedCd.assign(count, 0.0f);
+		Unseen.assign(count, 0);
+		St  = FightStats{};
+		Mis = Mistake{};
 		CurWeapon.clear();
 		Reset();
 	}
@@ -141,7 +168,9 @@ namespace rc
 	void Engine::Reset()
 	{
 		Pos = 0;
+		PrevPos = -1;
 		LastAdvance = 0;
+		LastStatAdvance = 0;
 		Progressed = false;
 		WithDone.clear();
 		LastAccept.assign(Rot ? Rot->Skills.size() : 0, 0);
@@ -161,10 +190,18 @@ namespace rc
 	float Engine::Remaining(int aSkill, uint64_t aNowMs) const
 	{
 		if (!Rot || aSkill < 0 || (size_t)aSkill >= LastCast.size()) { return 0.0f; }
-		float cooldown = Rot->Skills[aSkill].Cooldown * CooldownScale;
+		float cooldown = EffectiveCooldown(aSkill);
 		if (cooldown <= 0.0f || !LastCast[aSkill]) { return 0.0f; }
 		float left = cooldown - (float)(aNowMs - LastCast[aSkill]) / 1000.0f;
 		return left > 0.0f ? left : 0.0f;
+	}
+
+	float Engine::EffectiveCooldown(int aSkill) const
+	{
+		if (!Rot || aSkill < 0 || (size_t)aSkill >= LearnedCd.size()) { return 0.0f; }
+		float base = Rot->Skills[aSkill].Cooldown;
+		if (base <= 0.0f) { return 0.0f; }
+		return LearnedCd[aSkill] > 0.0f ? LearnedCd[aSkill] : base * CooldownScale;
 	}
 
 	// Remembers when a skill was cast, for the cooldown estimate. Repeat events of one cast (extra hits,
@@ -173,7 +210,23 @@ namespace rc
 	{
 		for (int skill : aSkills)
 		{
-			if (!LastSeen[skill] || aNowMs - LastSeen[skill] > Rot->Skills[skill].DedupeMs) { LastCast[skill] = aNowMs; }
+			if (!LastSeen[skill] || aNowMs - LastSeen[skill] > Rot->Skills[skill].DedupeMs)
+			{
+				// Two casts in a row that are about one recharge apart show what the recharge really is right now
+				// (alacrity, traits). Shorter gaps are resets, longer ones mean the skill sat unused.
+				float base = Rot->Skills[skill].Cooldown;
+				if (base > 0.0f && LastCast[skill])
+				{
+					float gap     = (float)(aNowMs - LastCast[skill]) / 1000.0f;
+					float current = LearnedCd[skill] > 0.0f ? LearnedCd[skill] : base;
+					if (gap >= base * 0.6f && gap <= base * 1.05f && gap <= current * 1.15f)
+					{
+						LearnedCd[skill] = (LearnedCd[skill] <= 0.0f || gap < current) ? gap : current * 0.7f + gap * 0.3f;
+					}
+				}
+				LastCast[skill] = aNowMs;
+				Unseen[skill]   = 0;
+			}
 			LastSeen[skill] = aNowMs;
 		}
 	}
@@ -232,7 +285,9 @@ namespace rc
 		}
 
 		Pos = pick;
+		PrevPos = -1;
 		LastAdvance = aNowMs;
+		LastStatAdvance = 0;
 		Progressed = false;
 		WithDone.clear();
 		SettleSkips(aNowMs);
@@ -252,9 +307,103 @@ namespace rc
 		return it != WithDone.end() && (it->second & (1u << aWithIndex));
 	}
 
-	void Engine::AdvanceTo(size_t aNewPos, uint64_t aNowMs)
+	FightStats Engine::TakeStats()
 	{
+		FightStats out = St;
+		St = FightStats{};
+		LastStatAdvance = 0;
+		return out;
+	}
+
+	std::vector<int> Engine::NeverDetected() const
+	{
+		std::vector<int> out;
+		for (size_t i = 0; i < Unseen.size(); i++)
+		{
+			if (Unseen[i] >= 3 && !LastSeen[i]) { out.push_back((int)i); }
+		}
+		return out;
+	}
+
+	int Engine::ExpectedSkillForSlot(const std::string& aSlot) const
+	{
+		if (!Rot || aSlot.empty()) { return -1; }
+		// the current step (looking past optional ones), then instants around it
+		for (size_t p = Pos; p <= Pos + 3; p++)
+		{
+			const Step* step = StepAt(p);
+			if (!step) { break; }
+			if (Rot->Skills[step->Skill].Slot == aSlot) { return step->Skill; }
+			if (!step->Optional) { break; }
+		}
+		size_t around[3] = { Pos, Pos > 0 ? Pos - 1 : Pos, Pos + 1 };
+		for (size_t p : around)
+		{
+			const Step* step = StepAt(p);
+			if (!step) { continue; }
+			for (int skill : step->With)
+			{
+				if (Rot->Skills[skill].Slot == aSlot) { return skill; }
+			}
+		}
+		return -1;
+	}
+
+	// Bookkeeping for the fight report: the player went from aOldPos to having done the step at aMatchedPos.
+	void Engine::RecordAdvance(size_t aOldPos, size_t aMatchedPos, uint64_t aNowMs)
+	{
+		if (!St.Start) { St.Start = aNowMs; }
+		St.End = aNowMs;
+
+		bool clean = true;
+		for (size_t p = aOldPos; p < aMatchedPos; p++)
+		{
+			const Step* step = StepAt(p);
+			if (!step || step->Optional) { continue; }
+			clean = false;
+			St.SkippedRequired++;
+			St.SkippedBySkill[step->Skill]++;
+			Unseen[step->Skill]++;
+			Mis = Mistake{ aNowMs, step->Skill };
+		}
+
+		St.Steps++;
+		if (clean) { St.InOrder++; St.Streak++; if (St.Streak > St.BestStreak) { St.BestStreak = St.Streak; } }
+		else       { St.Streak = 0; }
+
+		const Step* matched = StepAt(aMatchedPos);
+		if (matched && LastStatAdvance && aNowMs - LastStatAdvance > St.LongestGapMs)
+		{
+			St.LongestGapMs    = aNowMs - LastStatAdvance;
+			St.LongestGapSkill = matched->Skill;
+		}
+		LastStatAdvance = aNowMs;
+	}
+
+	void Engine::AdvanceTo(size_t aNewPos, uint64_t aNowMs, bool aCount)
+	{
+		// Steps that now drop out of view: were their instants pressed?
+		if (aCount)
+		{
+			for (size_t p = Pos > 0 ? Pos - 1 : 0; p + 1 < aNewPos; p++)
+			{
+				const Step* step = StepAt(p);
+				if (!step) { break; }
+				for (size_t w = 0; w < step->With.size(); w++)
+				{
+					int skill = step->With[w];
+					if (IsWithDone(p, w)) { St.InstantsDone++; }
+					else if (Remaining(skill, aNowMs) <= 1.0f) // recharging ones could not have been pressed
+					{
+						St.InstantsMissed++;
+						St.MissedInstants[skill]++;
+						Unseen[skill]++;
+					}
+				}
+			}
+		}
 		Pos = aNewPos;
+		PrevPos = (long long)aNewPos - 1;
 		LastAdvance = aNowMs;
 		Progressed = true;
 		// only the previous, current and next step's instants are ever shown
@@ -321,6 +470,7 @@ namespace rc
 
 			LastAccept[step->Skill] = aNowMs;
 			Step done = *step;
+			RecordAdvance(Pos, Pos + offset, aNowMs);
 			AdvanceTo(Pos + offset + 1, aNowMs);
 			NoteWeapon(done);
 			SettleSkips(aNowMs);
@@ -347,6 +497,7 @@ namespace rc
 				LastAccept[step->Skill] = aNowMs;
 				NoteCast({ step->Skill }, aNowMs);
 				Step done = *step;
+				RecordAdvance(Pos, p, aNowMs);
 				AdvanceTo(p + 1, aNowMs);
 				NoteWeapon(done);
 				SettleSkips(aNowMs);
@@ -365,11 +516,11 @@ namespace rc
 
 	void Engine::Skip(uint64_t aNowMs)
 	{
-		if (StepAt(Pos)) { AdvanceTo(Pos + 1, aNowMs); }
+		if (StepAt(Pos)) { AdvanceTo(Pos + 1, aNowMs, false); } // manual: not part of the fight report
 	}
 
 	void Engine::Back(uint64_t aNowMs)
 	{
-		if (Pos > 0) { Pos--; LastAdvance = aNowMs; }
+		if (Pos > 0) { Pos--; PrevPos = Pos > 0 ? (long long)Pos - 1 : -1; LastAdvance = aNowMs; }
 	}
 }

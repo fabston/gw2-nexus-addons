@@ -32,6 +32,7 @@
 
 #include "rotation.h"
 #include "gamebinds.h"
+#include "sound.h"
 #include "default_rotation.inc" // generated: kDefaultRotation[]
 
 using json = nlohmann::json;
@@ -90,6 +91,13 @@ struct Settings_t
 	bool        AssumeAlacrity   = true;  // cooldown estimates use 80% of the base recharge
 	bool        LowHealthAlert   = true;
 	int         LowHealthPct     = 0;     // 0 = use the rotation file's threshold
+	bool        ScreenFlash      = true;  // red screen edges while health is low
+	bool        Sounds           = true;
+	float       SoundVolume      = 0.5f;
+	bool        ShowReport       = true;  // summary window after each fight
+	bool        PracticeMode     = false; // streak counter and mistake call-outs
+	bool        LearnIds         = true;  // suggest skill IDs seen right after a key press
+	std::map<std::string, int> BestStreaks; // rotation file -> best streak ever
 	bool        LogBuffs         = false;
 	float       Scale            = 1.0f;
 	float       BackgroundAlpha  = 0.35f;
@@ -145,6 +153,35 @@ static bool                      SelfDown       = false;
 static uint32_t                  RtTarget       = 0;     // enemy the player last damaged (RealTime API id)
 static uint64_t                  LastKillMs     = 0;
 static RTAPI::RealTimeData*      RtData         = nullptr;
+
+// Cues (guarded by Mutex).
+static bool                      LowHealthNow   = false;
+static uint64_t                  LowHealthCueAt = 0;
+static uint64_t                  MistakeSeenAt  = 0;
+static std::vector<bool>         Recharging;             // per skill, for "came off cooldown" cues
+static int                       ReadySkill     = -1;    // skill that just came off cooldown
+static uint64_t                  ReadyAt        = 0;
+
+// Report of the last fight, already turned into text.
+static std::vector<std::string>  ReportLines;
+static bool                      ReportOpen     = false;
+static bool                      ReportAutoOpened = false;
+static uint32_t                  LastMapId      = 0;
+
+// Learning skill IDs: a key press for an expected skill, then a cast event with an ID no rotation skill has.
+struct IdSuggestion
+{
+	std::string File;     // rotation file
+	std::string SkillKey; // skill inside it
+	std::string SkillName;
+	uint32_t    Id;
+	std::string EventName;
+	int         Count;
+	bool        Ignored;
+};
+static int                       PendingKeySkill = -1;
+static uint64_t                  PendingKeyAt    = 0;
+static std::vector<IdSuggestion> Suggestions;
 static uint64_t                  RtDataTriedAt  = 0;
 static std::map<uint32_t, std::string> RtSkillNames;
 
@@ -281,6 +318,16 @@ static void LoadSettings()
 			Settings.AssumeAlacrity   = j.value("assume_alacrity", Settings.AssumeAlacrity);
 			Settings.LowHealthAlert   = j.value("low_health_alert", Settings.LowHealthAlert);
 			Settings.LowHealthPct     = std::clamp(j.value("low_health_pct", Settings.LowHealthPct), 0, 90);
+			Settings.ScreenFlash      = j.value("screen_flash", Settings.ScreenFlash);
+			Settings.Sounds           = j.value("sounds", Settings.Sounds);
+			Settings.SoundVolume      = std::clamp(j.value("sound_volume", Settings.SoundVolume), 0.0f, 1.0f);
+			Settings.ShowReport       = j.value("show_report", Settings.ShowReport);
+			Settings.PracticeMode     = j.value("practice_mode", Settings.PracticeMode);
+			Settings.LearnIds         = j.value("learn_ids", Settings.LearnIds);
+			if (j.contains("best_streaks") && j["best_streaks"].is_object())
+			{
+				for (auto it = j["best_streaks"].begin(); it != j["best_streaks"].end(); ++it) { Settings.BestStreaks[it.key()] = it.value().get<int>(); }
+			}
 			Settings.LogBuffs         = j.value("log_buffs", Settings.LogBuffs);
 			Settings.Scale            = j.value("scale", Settings.Scale);
 			Settings.BackgroundAlpha  = j.value("background_alpha", Settings.BackgroundAlpha);
@@ -341,6 +388,14 @@ static void SaveSettings()
 		j["assume_alacrity"]    = Settings.AssumeAlacrity;
 		j["low_health_alert"]   = Settings.LowHealthAlert;
 		j["low_health_pct"]     = Settings.LowHealthPct;
+		j["screen_flash"]       = Settings.ScreenFlash;
+		j["sounds"]             = Settings.Sounds;
+		j["sound_volume"]       = Settings.SoundVolume;
+		j["show_report"]        = Settings.ShowReport;
+		j["practice_mode"]      = Settings.PracticeMode;
+		j["learn_ids"]          = Settings.LearnIds;
+		j["best_streaks"]       = json::object();
+		for (const auto& best : Settings.BestStreaks) { j["best_streaks"][best.first] = best.second; }
 		j["keys_source"]        = KeySource;
 		j["log_buffs"]          = Settings.LogBuffs;
 		j["scale"]              = Settings.Scale;
@@ -547,7 +602,7 @@ static uint64_t Fnv1a(const char* aData, size_t aSize)
 // is missing or is still an untouched copy of an older built-in version, so the player's own edits are kept.
 static void WriteDefaultRotation(bool aOverwrite)
 {
-	static const uint64_t kShippedBefore[] = { 0x19e0cf784f152f0dull /* v0.1.0 */ };
+	static const uint64_t kShippedBefore[] = { 0x19e0cf784f152f0dull /* v0.1.0 */, 0x3a068eeda72b904eull /* v0.2.0 */ };
 
 	std::error_code ec;
 	fs::path dir = AddonDir() / "rotations";
@@ -614,6 +669,37 @@ static void LoadRotationsLocked()
 }
 
 // Caller must hold Mutex.
+static const char* MapKind()
+{
+	if (!MumbleLink) { return ""; }
+	switch (MumbleLink->Context.MapType)
+	{
+		case Mumble::EMapType::Instance:
+			return "instance";
+		case Mumble::EMapType::Public:
+		case Mumble::EMapType::Public_Mini:
+		case Mumble::EMapType::Tutorial:
+			return "open";
+		case Mumble::EMapType::PvP:
+		case Mumble::EMapType::GvG:
+		case Mumble::EMapType::Tournament:
+		case Mumble::EMapType::UserTournament:
+			return "pvp";
+		case Mumble::EMapType::WvW_EternalBattlegrounds:
+		case Mumble::EMapType::WvW_BlueBorderlands:
+		case Mumble::EMapType::WvW_GreenBorderlands:
+		case Mumble::EMapType::WvW_RedBorderlands:
+		case Mumble::EMapType::WVW_FortunesVale:
+		case Mumble::EMapType::WvW_ObsidianSanctum:
+		case Mumble::EMapType::WvW_EdgeOfTheMists:
+		case Mumble::EMapType::WvW_Lounge:
+			return "wvw";
+		default:
+			return "";
+	}
+}
+
+// Caller must hold Mutex.
 static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 {
 	int pick = -1;
@@ -626,9 +712,20 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 	}
 	else
 	{
+		// Among the rotations for this profession and elite spec, prefer the one written for where the player is:
+		// this exact map, then this kind of map, then a rotation with no preference.
+		uint32_t    mapId = MumbleLink ? MumbleLink->Context.MapID : 0;
+		std::string kind  = MapKind();
+		int best = -1;
 		for (size_t i = 0; i < Rotations.size(); i++)
 		{
-			if (Rotations[i].Profession == aProf && Rotations[i].Specialization == aSpec) { pick = (int)i; break; }
+			const rc::Rotation& rot = Rotations[i];
+			if (rot.Profession != aProf || rot.Specialization != aSpec) { continue; }
+			int score = 0;
+			if (std::find(rot.Maps.begin(), rot.Maps.end(), mapId) != rot.Maps.end()) { score = 3; }
+			else if (!kind.empty() && std::find(rot.MapTypes.begin(), rot.MapTypes.end(), kind) != rot.MapTypes.end()) { score = 2; }
+			else if (rot.Maps.empty() && rot.MapTypes.empty()) { score = 1; }
+			if (score > best) { best = score; pick = (int)i; }
 		}
 	}
 
@@ -636,6 +733,8 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 	{
 		ActiveRotation = pick;
 		Engine.SetRotation(pick >= 0 ? &Rotations[pick] : nullptr);
+		Recharging.clear();
+		PendingKeySkill = -1;
 	}
 	Engine.Lookahead     = Settings.Lookahead;
 	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f;
@@ -665,7 +764,28 @@ static void PushLog(const char* aSource, const char* aKind, uint32_t aId, const 
 static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, const char* aName, bool aIsBuff)
 {
 	std::lock_guard<std::mutex> lock(Mutex);
-	rc::Match result = Engine.OnCombat(aId, Now());
+	uint64_t now = Now();
+
+	// A cast that starts right after the key for an expected skill, with an ID no rotation skill has,
+	// is probably that skill under another ID. Collect it as a suggestion for the player to confirm.
+	const rc::Rotation* rot = Engine.GetRotation();
+	if (rot && Settings.LearnIds && strcmp(aKind, "cast") == 0 && aId && !Engine.IsKnownId(aId) &&
+		PendingKeySkill >= 0 && (size_t)PendingKeySkill < rot->Skills.size() && now - PendingKeyAt < 700)
+	{
+		const rc::Skill& skill = rot->Skills[PendingKeySkill];
+		PendingKeySkill = -1; // one cast per key press
+		bool known = false;
+		for (IdSuggestion& sug : Suggestions)
+		{
+			if (sug.File == rot->File && sug.SkillKey == skill.Key && sug.Id == aId) { sug.Count++; known = true; break; }
+		}
+		if (!known && Suggestions.size() < 32)
+		{
+			Suggestions.push_back(IdSuggestion{ rot->File, skill.Key, skill.Name, aId, aName ? aName : "", 1, false });
+		}
+	}
+
+	rc::Match result = Engine.OnCombat(aId, now);
 	if (aIsBuff && result == rc::Match::None && !Settings.LogBuffs) { return; }
 	PushLog(aSource, aKind, aId, aName, result);
 }
@@ -856,7 +976,8 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			return 1;
 	}
 
-	if (!Settings.Enabled || !Settings.KeyAdvance || !InCombat || !MumbleLink) { return 1; }
+	if (!Settings.Enabled || !InCombat || !MumbleLink) { return 1; }
+	if (!Settings.KeyAdvance && !Settings.LearnIds) { return 1; }
 	if (MumbleLink->Context.IsTextboxFocused || MumbleLink->Context.IsMapOpen) { return 1; }
 
 	for (int i = 0; i < kSlotCount; i++)
@@ -864,7 +985,13 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		if (ParsedKeys[i].Vk != vk || !ModifiersMatch(ParsedKeys[i])) { continue; }
 
 		std::lock_guard<std::mutex> lock(Mutex);
-		rc::Match result = Engine.OnKey(kSlots[i], Now());
+		uint64_t now = Now();
+		// remember which skill this key was meant for, before the press moves the rotation on
+		int expected = Engine.ExpectedSkillForSlot(kSlots[i]);
+		if (expected >= 0) { PendingKeySkill = expected; PendingKeyAt = now; }
+
+		if (!Settings.KeyAdvance) { continue; }
+		rc::Match result = Engine.OnKey(kSlots[i], now);
 		if (result != rc::Match::None) { PushLog("key", "press", 0, kSlotLabels[i], result); }
 	}
 	return 1;
@@ -946,6 +1073,8 @@ struct IconStyle
 	bool  Optional  = false;
 	bool  Done      = false;
 	float Cooldown  = 0.0f; // estimated seconds left; > 0 draws a countdown
+	const std::string* SwapFrom = nullptr; // weapon swap tile: the sets it goes from and to
+	const std::string* SwapTo   = nullptr;
 };
 
 static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, float aSize, const IconStyle& aStyle)
@@ -955,8 +1084,36 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 	float  alpha    = aStyle.Done ? aStyle.Alpha * 0.45f : aStyle.Alpha;
 	ImU32  tint     = IM_COL32(255, 255, 255, (int)(255 * alpha));
 
-	Texture_t* tex = GetIcon(aSkill.Icon);
-	if (tex)
+	Texture_t* tex = aStyle.SwapTo ? nullptr : GetIcon(aSkill.Icon);
+	if (aStyle.SwapTo)
+	{
+		// Weapon swap has no game icon: a tile that fades from the weapon in hand to the one swapped to,
+		// with two opposing arrows, so it stands out from skill icons at a glance.
+		ImU32 from = SetColor(aStyle.SwapFrom ? *aStyle.SwapFrom : std::string("swap"), alpha * 0.55f);
+		ImU32 to   = SetColor(*aStyle.SwapTo, alpha * 0.85f);
+		aDl->AddRectFilled(aPos, max, IM_COL32(14, 15, 20, (int)(235 * alpha)), rounding);
+		float inset = aSize * 0.06f;
+		aDl->AddRectFilledMultiColor(ImVec2(aPos.x + inset, aPos.y + inset), ImVec2(max.x - inset, max.y - inset), from, to, to, from);
+
+		ImU32 white = IM_COL32(255, 255, 255, (int)(245 * alpha));
+		ImU32 dark  = IM_COL32(0, 0, 0, (int)(200 * alpha));
+		float t     = std::max(2.0f, aSize * 0.075f);
+		auto arrow = [&](float aY, bool aRight, ImU32 aCol, float aThick, float aGrow)
+		{
+			float x0   = aPos.x + aSize * (aRight ? 0.20f : 0.80f);
+			float x1   = aPos.x + aSize * (aRight ? 0.66f : 0.34f);
+			float tip  = aPos.x + aSize * (aRight ? 0.82f : 0.18f) + (aRight ? aGrow : -aGrow);
+			float y    = aPos.y + aSize * aY;
+			float head = aSize * 0.13f + aGrow;
+			aDl->AddLine(ImVec2(x0, y), ImVec2(x1, y), aCol, aThick);
+			aDl->AddTriangleFilled(ImVec2(tip, y), ImVec2(x1, y - head), ImVec2(x1, y + head), aCol);
+		};
+		arrow(0.50f, true, dark, t + 3.0f, 2.0f);
+		arrow(0.76f, false, dark, t + 3.0f, 2.0f);
+		arrow(0.50f, true, white, t, 0.0f);
+		arrow(0.76f, false, white, t, 0.0f);
+	}
+	else if (tex)
 	{
 		// trim the dark frame that is baked into GW2 skill icons
 		aDl->AddImageRounded((ImTextureID)tex->Resource, aPos, max, ImVec2(0.07f, 0.07f), ImVec2(0.93f, 0.93f), tint, rounding);
@@ -971,14 +1128,17 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 					 SetColor(aSkill.Set, alpha), label.c_str());
 	}
 
-	aDl->AddRect(aPos, max, SetColor(aSkill.Set, alpha), rounding, ImDrawCornerFlags_All, aStyle.Border);
+	aDl->AddRect(aPos, max, SetColor(aStyle.SwapTo ? *aStyle.SwapTo : aSkill.Set, alpha), rounding, ImDrawCornerFlags_All, aStyle.Border);
 
 	if (aStyle.ShowKey && Settings.ShowKeys)
 	{
 		const char* key = KeyLabelForSlot(aSkill.Slot);
 		if (key && key[0])
 		{
-			float fontSize = std::max(11.0f, aSize * 0.34f);
+			float  fontSize = std::max(11.0f, aSize * 0.34f);
+			ImVec2 size     = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, key);
+			float  room     = aSize * 0.86f; // long labels such as "Mouse5" shrink to stay inside the icon
+			if (size.x > room) { fontSize = std::max(8.0f, fontSize * room / size.x); }
 			OutlinedText(aDl, fontSize, ImVec2(aPos.x + aSize * 0.08f, aPos.y + aSize * 0.03f), tint, key, alpha);
 		}
 	}
@@ -1051,13 +1211,29 @@ static void RenderOverlay()
 			float withWidth = step->With.empty() ? 0.0f : step->With.size() * instSize + (step->With.size() - 1) * gap * 0.5f;
 			columns.push_back(Column{ aPos, step, icon, std::max(icon, withWidth), aKind });
 		};
-		if (Settings.ShowPrevious && pos > 0) { addColumn(pos - 1, -1); }
+		// the dimmed tile on the left is the step the player really just did; there is none right after a restart
+		if (Settings.ShowPrevious && Engine.PreviousPosition() >= 0) { addColumn((size_t)Engine.PreviousPosition(), -1); }
 		addColumn(pos, 0);
 		for (int i = 1; i <= Settings.Upcoming; i++) { addColumn(pos + i, 1); }
 
 		float x = origin.x;
 		float instRowY = origin.y + big + gap * 0.7f;
 		bool  anyWith  = false;
+		float labelRow = 0.0f; // height used by "swap to" labels under the icons
+
+		// The weapon set used by the nearest step before / after a position.
+		auto isWeapon = [&](const std::string& aSet) { return std::find(rot->Weapons.begin(), rot->Weapons.end(), aSet) != rot->Weapons.end(); };
+		auto weaponNear = [&](size_t aFrom, bool aForward) -> std::string
+		{
+			for (size_t i = 1; i <= 12; i++)
+			{
+				if (!aForward && aFrom < i) { break; }
+				const rc::Step* step = Engine.StepAt(aForward ? aFrom + i : aFrom - i);
+				if (!step) { break; }
+				if (isWeapon(rot->Skills[step->Skill].Set)) { return rot->Skills[step->Skill].Set; }
+			}
+			return std::string();
+		};
 
 		for (const Column& col : columns)
 		{
@@ -1076,7 +1252,34 @@ static void RenderOverlay()
 			}
 
 			ImVec2 iconPos(x + (col.Width - col.Icon) * 0.5f, origin.y + (big - col.Icon) * 0.5f);
+
+			// weapon swap: say which weapon it goes to
+			std::string swapFrom, swapTo;
+			if (skill.Set == "swap")
+			{
+				swapTo   = weaponNear(col.Pos, true);
+				swapFrom = weaponNear(col.Pos, false);
+				if (swapFrom.empty()) { swapFrom = Engine.CurrentWeapon(); }
+				if (!swapTo.empty())
+				{
+					style.SwapTo   = &swapTo;
+					style.SwapFrom = swapFrom.empty() ? nullptr : &swapFrom;
+					if (col.Kind == 0) { style.Border += 1.5f * scale * (0.5f + 0.5f * sinf((float)(now % 100000) / 130.0f)); } // gentle pulse when it is time to swap
+				}
+			}
 			DrawSkill(dl, skill, iconPos, col.Icon, style);
+
+			if (style.SwapTo)
+			{
+				std::string label    = rot->SetName(swapTo);
+				ImFont*     font     = ImGui::GetFont();
+				float       fontSize = std::max(11.0f, col.Icon * (col.Kind == 0 ? 0.24f : 0.28f));
+				ImVec2      size     = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str());
+				float       room     = col.Width + gap * 0.8f;
+				if (size.x > room) { fontSize *= room / size.x; size = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str()); }
+				OutlinedText(dl, fontSize, ImVec2(x + (col.Width - size.x) * 0.5f, instRowY), SetColor(swapTo, style.Alpha), label.c_str(), style.Alpha);
+				labelRow = std::max(labelRow, size.y);
+			}
 
 			if (!col.Step->With.empty())
 			{
@@ -1099,7 +1302,8 @@ static void RenderOverlay()
 		}
 
 		float width  = std::max(x - gap - origin.x, big);
-		float height = big + (anyWith ? gap * 0.7f + inst : 0.0f);
+		float below  = std::max(anyWith ? inst : 0.0f, labelRow);
+		float height = big + (below > 0.0f ? gap * 0.7f + below : 0.0f);
 		ImGui::Dummy(ImVec2(width, height));
 
 		const rc::Step* current = Engine.StepAt(pos);
@@ -1111,9 +1315,16 @@ static void RenderOverlay()
 		{
 			const rc::Skill& skill = rot->Skills[current->Skill];
 			const char*      key   = KeyLabelForSlot(skill.Slot);
-			ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(SetColor(skill.Set, 1.0f)));
-			if (key[0]) { ImGui::Text("[%s] %s", key, skill.Name.c_str()); }
-			else        { ImGui::TextUnformatted(skill.Name.c_str()); }
+			std::string title    = skill.Name;
+			std::string titleSet = skill.Set;
+			if (skill.Set == "swap")
+			{
+				std::string to = weaponNear(pos, true);
+				if (!to.empty()) { title = "Swap to " + rot->SetName(to); titleSet = to; }
+			}
+			ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(SetColor(titleSet, 1.0f)));
+			if (key[0]) { ImGui::Text("[%s] %s", key, title.c_str()); }
+			else        { ImGui::TextUnformatted(title.c_str()); }
 			ImGui::PopStyleColor();
 
 			std::string extra;
@@ -1127,34 +1338,52 @@ static void RenderOverlay()
 			if (!current->Note.empty()) { ImGui::TextDisabled("%s", current->Note.c_str()); }
 		}
 
+		// --- practice mode: streak and what was just skipped
+		if (Settings.PracticeMode)
+		{
+			const rc::FightStats& stats = Engine.Stats();
+			int best = stats.BestStreak;
+			auto saved = Settings.BestStreaks.find(rot->File);
+			if (saved != Settings.BestStreaks.end() && saved->second > best) { best = saved->second; }
+			ImGui::TextDisabled("Streak %d  -  best %d", stats.Streak, best);
+
+			const rc::Mistake& mistake = Engine.LastMistake();
+			if (mistake.Time && now - mistake.Time < 2000 && mistake.Skill >= 0 && (size_t)mistake.Skill < rot->Skills.size())
+			{
+				ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "Skipped: %s", rot->Skills[mistake.Skill].Name.c_str());
+			}
+		}
+
+		// --- a tracked skill just came off cooldown
+		if (ReadySkill >= 0 && (size_t)ReadySkill < rot->Skills.size() && now - ReadyAt < 2500)
+		{
+			ImGui::TextColored(ImVec4(0.55f, 1.0f, 0.6f, 1.0f), "%s is ready", rot->Skills[ReadySkill].Name.c_str());
+		}
+
 		// --- alerts: things that matter more than the next rotation step
 		float pulse = 0.55f + 0.45f * sinf((float)(now % 100000) / 110.0f);
 		if (SelfDown)
 		{
 			ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "DOWNED - the rotation restarts when you are up");
 		}
-		else if (Settings.LowHealthAlert && rot->LowHealth.Enabled && SelfHealth >= 0.0f && InCombat)
+		else if (LowHealthNow)
 		{
-			float threshold = Settings.LowHealthPct > 0 ? (float)Settings.LowHealthPct : rot->LowHealth.Below;
-			if (SelfHealth < threshold)
+			ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.25f, pulse), "%s %.0f%%", rot->LowHealth.Text.c_str(), SelfHealth);
+			// suggest the listed skills that are not estimated to be recharging
+			for (int skill : rot->LowHealth.Skills)
 			{
-				ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.25f, pulse), "%s %.0f%%", rot->LowHealth.Text.c_str(), SelfHealth);
-				// suggest the listed skills that are not estimated to be recharging
-				for (int skill : rot->LowHealth.Skills)
-				{
-					if (Engine.Remaining(skill, now) > 1.0f) { continue; }
-					ImGui::SameLine();
-					ImVec2 at = ImGui::GetCursorScreenPos();
-					IconStyle astyle;
-					astyle.Border = 2.0f * scale;
-					DrawSkill(dl, rot->Skills[skill], at, inst, astyle);
-					ImGui::Dummy(ImVec2(inst, inst));
-				}
-				// pulsing red frame around the whole overlay
-				ImVec2 wmin = ImGui::GetWindowPos();
-				ImVec2 wmax(wmin.x + ImGui::GetWindowSize().x, wmin.y + ImGui::GetWindowSize().y);
-				ImGui::GetForegroundDrawList()->AddRect(wmin, wmax, IM_COL32(255, 60, 50, (int)(255 * pulse)), 4.0f * scale, ImDrawCornerFlags_All, 4.0f * scale);
+				if (Engine.Remaining(skill, now) > 1.0f) { continue; }
+				ImGui::SameLine();
+				ImVec2 at = ImGui::GetCursorScreenPos();
+				IconStyle astyle;
+				astyle.Border = 2.0f * scale;
+				DrawSkill(dl, rot->Skills[skill], at, inst, astyle);
+				ImGui::Dummy(ImVec2(inst, inst));
 			}
+			// pulsing red frame around the whole overlay
+			ImVec2 wmin = ImGui::GetWindowPos();
+			ImVec2 wmax(wmin.x + ImGui::GetWindowSize().x, wmin.y + ImGui::GetWindowSize().y);
+			ImGui::GetForegroundDrawList()->AddRect(wmin, wmax, IM_COL32(255, 60, 50, (int)(255 * pulse)), 4.0f * scale, ImDrawCornerFlags_All, 4.0f * scale);
 		}
 
 		if (!Settings.Locked) { ImGui::TextDisabled("Drag to move - lock it in the addon options"); }
@@ -1219,6 +1448,302 @@ static void RenderLogWindow()
 	ImGui::End();
 }
 
+static void PlayCue(snd::ECue aCue)
+{
+	if (Settings.Sounds) { snd::Play(aCue); }
+}
+
+// Caller must hold Mutex. Works out which cues are due this frame.
+static void UpdateCuesLocked(uint64_t aNow)
+{
+	const rc::Rotation* rot = Engine.GetRotation();
+
+	bool low = false;
+	if (rot && Settings.LowHealthAlert && rot->LowHealth.Enabled && SelfHealth >= 0.0f && InCombat && !SelfDown)
+	{
+		float threshold = Settings.LowHealthPct > 0 ? (float)Settings.LowHealthPct : rot->LowHealth.Below;
+		low = SelfHealth < threshold;
+	}
+	if (low && (!LowHealthNow || aNow - LowHealthCueAt > 5000)) // on dropping low, then every 5s while it lasts
+	{
+		LowHealthCueAt = aNow;
+		PlayCue(snd::LowHealth);
+	}
+	LowHealthNow = low;
+
+	if (!rot) { return; }
+
+	if (Recharging.size() != rot->Skills.size()) { Recharging.assign(rot->Skills.size(), false); }
+	for (size_t i = 0; i < rot->Skills.size(); i++)
+	{
+		if (!rot->Skills[i].Announce) { continue; }
+		bool recharging = Engine.Remaining((int)i, aNow) > 0.0f;
+		if (Recharging[i] && !recharging && InCombat)
+		{
+			ReadySkill = (int)i;
+			ReadyAt    = aNow;
+			PlayCue(snd::Ready);
+		}
+		Recharging[i] = recharging;
+	}
+
+	const rc::Mistake& mistake = Engine.LastMistake();
+	if (mistake.Time && mistake.Time != MistakeSeenAt)
+	{
+		MistakeSeenAt = mistake.Time;
+		if (Settings.PracticeMode) { PlayCue(snd::Mistake); }
+	}
+}
+
+// Caller must hold Mutex. Turns the finished fight's numbers into the lines of the report window.
+static void BuildReportLocked(const rc::FightStats& aStats)
+{
+	const rc::Rotation* rot = Engine.GetRotation();
+	if (!rot || aStats.Steps < 8) { return; } // too short to say anything useful
+
+	auto name = [&](int aSkill) { return (aSkill >= 0 && (size_t)aSkill < rot->Skills.size()) ? rot->Skills[aSkill].Name : std::string("?"); };
+	auto top = [&](const std::map<int, int>& aCounts)
+	{
+		std::vector<std::pair<int, int>> sorted(aCounts.begin(), aCounts.end());
+		std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+		std::string out;
+		for (size_t i = 0; i < sorted.size() && i < 3; i++)
+		{
+			out += (i ? ", " : "") + name(sorted[i].first) + " x" + std::to_string(sorted[i].second);
+		}
+		return out;
+	};
+
+	char line[256];
+	ReportLines.clear();
+	ReportLines.push_back(rot->Name);
+
+	uint64_t seconds = (aStats.End - aStats.Start) / 1000;
+	snprintf(line, sizeof(line), "%llu:%02llu fighting, %d steps", (unsigned long long)(seconds / 60), (unsigned long long)(seconds % 60), aStats.Steps);
+	ReportLines.push_back(line);
+
+	snprintf(line, sizeof(line), "In order: %d of %d (%d%%)", aStats.InOrder, aStats.Steps, aStats.InOrder * 100 / aStats.Steps);
+	ReportLines.push_back(line);
+
+	int& best = Settings.BestStreaks[rot->File];
+	bool record = aStats.BestStreak > best;
+	if (record) { best = aStats.BestStreak; MarkDirty(); }
+	snprintf(line, sizeof(line), "Best streak: %d%s", aStats.BestStreak, record ? "  (new record)" : "");
+	ReportLines.push_back(line);
+
+	if (aStats.SkippedRequired) { ReportLines.push_back("Skipped most: " + top(aStats.SkippedBySkill)); }
+
+	int instants = aStats.InstantsDone + aStats.InstantsMissed;
+	if (instants)
+	{
+		snprintf(line, sizeof(line), "Instants: %d of %d pressed", aStats.InstantsDone, instants);
+		ReportLines.push_back(line);
+		if (aStats.InstantsMissed) { ReportLines.push_back("Forgot most: " + top(aStats.MissedInstants)); }
+	}
+
+	if (aStats.LongestGapMs > 1500)
+	{
+		snprintf(line, sizeof(line), "Longest wait: %.1fs before %s", aStats.LongestGapMs / 1000.0f, name(aStats.LongestGapSkill).c_str());
+		ReportLines.push_back(line);
+	}
+
+	std::vector<int> never = Engine.NeverDetected();
+	if (!never.empty())
+	{
+		std::string list;
+		for (size_t i = 0; i < never.size() && i < 4; i++) { list += (i ? ", " : "") + name(never[i]); }
+		ReportLines.push_back("Never detected: " + list);
+		ReportLines.push_back("  Check they are on your bar and their key is right, or look for their ID in the event log.");
+	}
+
+	if (Settings.ShowReport) { ReportOpen = true; ReportAutoOpened = true; }
+}
+
+static bool ShowSequence = false;
+
+// The whole rotation laid out row by row like the guide, to check it at a glance.
+static void RenderSequenceWindow()
+{
+	if (!ShowSequence) { return; }
+	ImGui::SetNextWindowSize(ImVec2(760, 460), ImGuiCond_FirstUseEver);
+	if (ImGui::Begin("Rotation Coach - Full rotation", &ShowSequence, ImGuiWindowFlags_NoCollapse))
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		const rc::Rotation* rot = Engine.GetRotation();
+		if (!rot) { ImGui::TextDisabled("No rotation is active on this character."); }
+		else
+		{
+			const float scale = NexusLink && NexusLink->Scaling > 0.1f ? NexusLink->Scaling : 1.0f;
+			const float icon  = 42.0f * scale, inst = 22.0f * scale, gap = 6.0f * scale;
+			const uint64_t now = Now();
+			ImDrawList* dl = ImGui::GetWindowDrawList();
+
+			size_t pos      = Engine.Position();
+			bool   inOpener = pos < rot->Opener.size();
+			size_t current  = inOpener ? pos : (rot->Loop.empty() ? 0 : (pos - rot->Opener.size()) % rot->Loop.size());
+
+			auto section = [&](const char* aTitle, const std::vector<rc::Step>& aSteps, bool aIsCurrentSection)
+			{
+				if (aSteps.empty()) { return; }
+				ImGui::TextDisabled("%s", aTitle);
+				float avail = ImGui::GetContentRegionAvail().x;
+				float x     = 0.0f;
+				for (size_t i = 0; i < aSteps.size(); i++)
+				{
+					const rc::Step&  step  = aSteps[i];
+					const rc::Skill& skill = rot->Skills[step.Skill];
+					float withWidth = step.With.empty() ? 0.0f : step.With.size() * inst + (step.With.size() - 1) * 3.0f;
+					float width     = std::max(icon, withWidth);
+
+					if (x > 0.0f && x + width > avail) { x = 0.0f; }
+					if (x > 0.0f) { ImGui::SameLine(0.0f, gap); }
+					ImVec2 at = ImGui::GetCursorScreenPos();
+
+					IconStyle style;
+					style.Optional = step.Optional;
+					style.Border   = (aIsCurrentSection && i == current) ? 3.5f * scale : 1.5f * scale;
+					std::string swapTo, swapFrom;
+					if (skill.Set == "swap")
+					{
+						for (size_t k = 1; k < aSteps.size() && swapTo.empty(); k++)
+						{
+							const std::string& set = rot->Skills[aSteps[(i + k) % aSteps.size()].Skill].Set;
+							if (std::find(rot->Weapons.begin(), rot->Weapons.end(), set) != rot->Weapons.end()) { swapTo = set; }
+						}
+						for (size_t k = 1; k <= i && swapFrom.empty(); k++)
+						{
+							const std::string& set = rot->Skills[aSteps[i - k].Skill].Set;
+							if (std::find(rot->Weapons.begin(), rot->Weapons.end(), set) != rot->Weapons.end()) { swapFrom = set; }
+						}
+						if (!swapTo.empty()) { style.SwapTo = &swapTo; style.SwapFrom = swapFrom.empty() ? nullptr : &swapFrom; }
+					}
+					DrawSkill(dl, skill, ImVec2(at.x + (width - icon) * 0.5f, at.y), icon, style);
+
+					float wx = at.x + (width - withWidth) * 0.5f;
+					for (int with : step.With)
+					{
+						IconStyle wstyle;
+						wstyle.Border  = 1.0f * scale;
+						wstyle.ShowKey = false;
+						DrawSkill(dl, rot->Skills[with], ImVec2(wx, at.y + icon + 3.0f), inst, wstyle);
+						wx += inst + 3.0f;
+					}
+
+					ImGui::Dummy(ImVec2(width, icon + 3.0f + inst));
+					if (ImGui::IsItemHovered())
+					{
+						std::string tip = std::to_string(i + 1) + ". " + skill.Name;
+						for (int with : step.With) { tip += "\n  + " + rot->Skills[with].Name; }
+						if (step.Optional)      { tip += "\n(only when it is ready)"; }
+						if (!step.Note.empty()) { tip += "\n" + step.Note; }
+						ImGui::SetTooltip("%s", tip.c_str());
+					}
+					x += width + gap;
+					if (step.LineEnd) { x = 0.0f; } // next step starts a new row, like the guide's lines
+				}
+				ImGui::Spacing();
+			};
+
+			ImGui::TextUnformatted(rot->Name.c_str());
+			ImGui::TextDisabled("Hover a skill for its name. The thick border is where the overlay is now.");
+			ImGui::Separator();
+			section("First time through", rot->Opener, inOpener);
+			section("Then repeating  ( ? = only when it is ready )", rot->Loop, !inOpener);
+			(void)now;
+		}
+	}
+	ImGui::End();
+}
+
+static void RenderReportWindow()
+{
+	if (!ReportOpen) { return; }
+	ImGuiIO& io = ImGui::GetIO();
+	ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.30f), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.0f));
+	if (ImGui::Begin("Rotation Coach - Last fight", &ReportOpen, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoFocusOnAppearing))
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (ReportLines.empty()) { ImGui::TextDisabled("No fight recorded yet. It needs at least 8 rotation steps."); }
+		for (size_t i = 0; i < ReportLines.size(); i++)
+		{
+			if (i == 0) { ImGui::TextDisabled("%s", ReportLines[i].c_str()); ImGui::Separator(); }
+			else        { ImGui::TextUnformatted(ReportLines[i].c_str()); }
+		}
+	}
+	ImGui::End();
+	if (!ReportOpen) { ReportAutoOpened = false; }
+}
+
+// Red glow along the screen edges, visible without looking at the overlay.
+static void DrawScreenFlash(uint64_t aNow)
+{
+	ImGuiIO&    io    = ImGui::GetIO();
+	ImDrawList* dl    = ImGui::GetBackgroundDrawList();
+	float       pulse = 0.45f + 0.35f * sinf((float)(aNow % 100000) / 140.0f);
+	ImU32       edge  = IM_COL32(255, 30, 20, (int)(200 * pulse));
+	ImU32       clear = IM_COL32(255, 30, 20, 0);
+	float       w     = io.DisplaySize.x, h = io.DisplaySize.y;
+	float       depth = h * 0.10f;
+	dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(w, depth), edge, edge, clear, clear);
+	dl->AddRectFilledMultiColor(ImVec2(0, h - depth), ImVec2(w, h), clear, clear, edge, edge);
+	dl->AddRectFilledMultiColor(ImVec2(0, 0), ImVec2(depth, h), edge, clear, clear, edge);
+	dl->AddRectFilledMultiColor(ImVec2(w - depth, 0), ImVec2(w, h), clear, edge, edge, clear);
+}
+
+// Adds a skill ID to a rotation file on disk and reloads. Caller must hold Mutex.
+static bool AddIdToRotationFileLocked(const IdSuggestion& aSuggestion)
+{
+	fs::path path = AddonDir() / "rotations" / aSuggestion.File;
+	try
+	{
+		std::ifstream in(path, std::ios::binary);
+		if (!in) { return false; }
+		nlohmann::ordered_json root = nlohmann::ordered_json::parse(in, nullptr, true, true); // keeps the file's key order
+		in.close();
+
+		auto& ids = root["skills"][aSuggestion.SkillKey]["ids"];
+		bool present = false;
+		for (const auto& id : ids) { present |= id.is_number() && id.get<uint32_t>() == aSuggestion.Id; }
+		if (!present) { ids.push_back(aSuggestion.Id); }
+
+		std::ofstream out(path, std::ios::binary | std::ios::trunc);
+		out << root.dump(2) << "\n";
+	}
+	catch (const std::exception& e)
+	{
+		Log(LOGL_WARNING, std::string("Could not add the skill ID to ") + aSuggestion.File + ": " + e.what());
+		return false;
+	}
+	LoadRotationsLocked();
+	return true;
+}
+
+// Caller must hold Mutex. Lists learned-ID suggestions with Add / Ignore buttons. Returns true if anything is listed.
+static bool RenderSuggestionsLocked()
+{
+	bool any = false;
+	for (size_t i = 0; i < Suggestions.size(); i++)
+	{
+		IdSuggestion& sug = Suggestions[i];
+		if (sug.Ignored || sug.Count < 2) { continue; } // seen twice before it is offered
+		any = true;
+		ImGui::PushID((int)i);
+		ImGui::Text("'%s' (ID %u) followed your %s key %d times.", sug.EventName.empty() ? "unnamed skill" : sug.EventName.c_str(), sug.Id, sug.SkillName.c_str(), sug.Count);
+		if (ImGui::Button("Yes, count it as this skill"))
+		{
+			IdSuggestion copy = sug;
+			Suggestions.erase(Suggestions.begin() + i);
+			AddIdToRotationFileLocked(copy);
+			ImGui::PopID();
+			return true; // the list changed; draw the rest next frame
+		}
+		ImGui::SameLine();
+		if (ImGui::Button("No, ignore")) { sug.Ignored = true; }
+		ImGui::PopID();
+	}
+	return any;
+}
+
 static void AddonRender()
 {
 	uint64_t now = Now();
@@ -1231,10 +1756,12 @@ static void AddonRender()
 
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
-		if (ReselectRotation || prof != LastProf || spec != LastSpec)
+		uint32_t mapId = MumbleLink ? MumbleLink->Context.MapID : 0;
+		if (ReselectRotation || prof != LastProf || spec != LastSpec || mapId != LastMapId)
 		{
 			LastProf = prof;
 			LastSpec = spec;
+			LastMapId = mapId;
 			ReselectRotation = false;
 			SelectRotationLocked(prof, spec);
 		}
@@ -1253,9 +1780,20 @@ static void AddonRender()
 		// optional steps drop out while their skill recharges, and come back when it is ready
 		Engine.SettleSkips(now);
 
-		// fight over: line up the best first step for the next one
-		if (!InCombat && Engine.Started() && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f)) { Engine.SmartRestart(now); }
+		UpdateCuesLocked(now);
+
+		// fight over: write the report, then line up the best first step for the next one
+		if (!InCombat && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f))
+		{
+			if (Engine.Stats().Steps > 0) { BuildReportLocked(Engine.TakeStats()); }
+			if (Engine.Started()) { Engine.SmartRestart(now); }
+		}
+		if (InCombat && ReportAutoOpened) { ReportOpen = false; ReportAutoOpened = false; }
 	}
+
+	RenderReportWindow();
+	RenderSequenceWindow();
+	if (Settings.ScreenFlash && LowHealthNow && NexusLink && NexusLink->IsGameplay) { DrawScreenFlash(now); }
 
 	RenderLogWindow();
 
@@ -1328,6 +1866,10 @@ static void OptionsGeneral(bool& aChanged)
 		if (ImGui::Button("Restart rotation")) { Engine.Reset(); }
 		HelpMarker("Back to the first step of the opener.");
 	}
+
+	ImGui::SameLine();
+	if (ImGui::Button("Show full rotation")) { ShowSequence = true; }
+	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("Every step laid out row by row like the guide, to check it against the build page."); }
 
 	if (!source.empty())
 	{
@@ -1409,9 +1951,36 @@ static void OptionsSmart(bool& aChanged)
 	HelpMarker("Weapon swap, Enter/Exit Forge, stances and virtues may leave no combat event.\nFor those the addon watches your skill keys. It never presses anything.");
 
 	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+	aChanged |= ImGui::Checkbox("Show a report after each fight", &Settings.ShowReport);
+	HelpMarker("How many steps you hit in order, what you skipped, which instants you forgot and where you stalled.\nIt closes by itself when the next fight starts.");
+	ImGui::SameLine();
+	if (ImGui::Button("Show last report")) { ReportOpen = true; ReportAutoOpened = false; }
+	aChanged |= ImGui::Checkbox("Practice mode", &Settings.PracticeMode);
+	HelpMarker("Shows your current streak of steps in order and your best, and calls out each step you skip.");
+
+	ImGui::Spacing();
+	aChanged |= ImGui::Checkbox("Sounds", &Settings.Sounds);
+	HelpMarker("Low health: two high beeps. Elite ready again: rising chime. Skipped step (practice mode): low blip.");
+	if (Settings.Sounds)
+	{
+		ImGui::SameLine();
+		ImGui::PushItemWidth(160.0f);
+		aChanged |= ImGui::SliderFloat("Volume", &Settings.SoundVolume, 0.0f, 1.0f, "%.2f");
+		ImGui::PopItemWidth();
+		if (ImGui::IsItemDeactivatedAfterEdit())
+		{
+			snd::Init(Settings.SoundVolume);
+			snd::Play(snd::Ready); // so the new volume can be heard
+		}
+	}
+
+	ImGui::Spacing();
 	aChanged |= ImGui::Checkbox("Flash when my health is low", &Settings.LowHealthAlert);
 	if (Settings.LowHealthAlert)
 	{
+		aChanged |= ImGui::Checkbox("Also flash the screen edges", &Settings.ScreenFlash);
 		ImGui::PushItemWidth(220.0f);
 		aChanged |= ImGui::SliderInt("Warn below", &Settings.LowHealthPct, 0, 90, Settings.LowHealthPct > 0 ? "%d%%" : "rotation default");
 		ImGui::PopItemWidth();
@@ -1455,6 +2024,29 @@ static void OptionsAdvanced(bool& aChanged)
 	HelpMarker("Shows every cast the addon sees and the skill ID the game reported. Use it when a skill is not recognised.");
 
 	std::lock_guard<std::mutex> lock(Mutex);
+
+	aChanged |= ImGui::Checkbox("Suggest skill IDs it does not know yet", &Settings.LearnIds);
+	HelpMarker("When you press the key for the expected skill and a cast with an unknown ID starts right after,\nit is offered here. Check the name before you accept: it is a guess from timing.");
+	if (Settings.LearnIds && RenderSuggestionsLocked()) { ImGui::Spacing(); }
+
+	if (const rc::Rotation* rot = Engine.GetRotation())
+	{
+		if (ImGui::TreeNode("Cooldown estimates"))
+		{
+			ImGui::TextDisabled("Learned from the time between your own casts, where two were about one recharge apart.");
+			for (size_t i = 0; i < rot->Skills.size(); i++)
+			{
+				const rc::Skill& skill = rot->Skills[i];
+				if (skill.Cooldown <= 0.0f) { continue; }
+				float using_ = Engine.EffectiveCooldown((int)i);
+				bool  learned = fabsf(using_ - skill.Cooldown * Engine.CooldownScale) > 0.01f;
+				ImGui::Text("%-22s base %4.0fs   using %5.1fs  %s", skill.Name.c_str(), skill.Cooldown, using_, learned ? "(learned)" : "(assumed)");
+			}
+			ImGui::TreePop();
+		}
+	}
+
+	ImGui::Spacing();
 	if (ImGui::Button("Reload rotation files")) { LoadRotationsLocked(); }
 	HelpMarker("Re-reads the rotation files after you edit them.");
 	ImGui::SameLine();
@@ -1510,6 +2102,7 @@ static void AddonLoad(AddonAPI_t* aApi)
 
 	LoadSettings();
 	if (Settings.AutoKeys) { ImportGameKeys(); }
+	snd::Init(Settings.SoundVolume);
 	WriteDefaultRotation(false);
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
@@ -1566,8 +2159,11 @@ static void AddonUnload()
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
 
 	SaveSettings();
+	snd::Stop();
 
 	std::lock_guard<std::mutex> lock(Mutex);
+	Suggestions.clear();
+	ReportLines.clear();
 	Engine.SetRotation(nullptr);
 	Rotations.clear();
 	Icons.clear();

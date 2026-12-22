@@ -31,6 +31,7 @@ namespace rc
 		Detect                DetectMode = Detect::Combat;
 		uint32_t              DedupeMs   = 800;
 		float                 Cooldown   = 0.0f; // base recharge in seconds; 0 = not tracked
+		bool                  Announce   = false; // cue the player when it comes off cooldown
 	};
 
 	struct Step
@@ -39,6 +40,7 @@ namespace rc
 		std::vector<int> With;        // instants pressed during this step
 		std::string      Note;
 		bool             Optional = false;
+		bool             LineEnd  = false; // last step of a line in the guide; only affects the full-rotation view
 	};
 
 	// Something the overlay should flash when a condition is met (e.g. low health), with skills to suggest.
@@ -61,10 +63,37 @@ namespace rc
 		std::vector<Step>  Opener;
 		std::vector<Step>  Loop;
 		std::vector<std::string> Weapons; // 'set' names that are weapon sets, e.g. gs / hammer
+		std::map<std::string, std::string> SetNames; // display names, e.g. gs -> Greatsword
+
+		// Name to show for a set: from 'set_names', else the set key with a capital letter.
+		std::string SetName(const std::string& aSet) const;
 		Alert              LowHealth;
+		std::vector<uint32_t>    Maps;     // prefer this rotation on these map IDs
+		std::vector<std::string> MapTypes; // ... or these kinds of map: instance, open, wvw, pvp
 
 		// Parses rotation JSON. Returns false and fills aError on failure.
 		bool Parse(const std::string& aJson, std::string& aError);
+	};
+
+	// What happened during one fight (entering combat to leaving it), for the report shown afterwards.
+	struct FightStats
+	{
+		uint64_t           Start = 0, End = 0;
+		int                Steps = 0;            // rotation steps completed
+		int                InOrder = 0;          // ... without skipping a required step to get there
+		int                SkippedRequired = 0;
+		std::map<int, int> SkippedBySkill;       // skill -> times a required step with it was skipped
+		int                InstantsDone = 0, InstantsMissed = 0;
+		std::map<int, int> MissedInstants;       // skill -> times it was available but not pressed
+		uint64_t           LongestGapMs = 0;     // longest wait between two steps
+		int                LongestGapSkill = -1; // ... and the skill that was waited on
+		int                Streak = 0, BestStreak = 0;
+	};
+
+	struct Mistake
+	{
+		uint64_t Time  = 0;
+		int      Skill = -1; // the required step that was skipped
 	};
 
 	enum class Match
@@ -92,6 +121,18 @@ namespace rc
 		// Estimated seconds until this skill is ready again (0 = ready, or not tracked).
 		float Remaining(int aSkill, uint64_t aNowMs) const;
 		const std::string& CurrentWeapon() const { return CurWeapon; }
+		// Recharge used for the estimate: learned from the player's own casts once seen, else base x CooldownScale.
+		float EffectiveCooldown(int aSkill) const;
+
+		const FightStats& Stats() const { return St; }
+		FightStats        TakeStats();                 // returns the stats and starts a fresh fight
+		const Mistake&    LastMistake() const { return Mis; }
+		// Skills the rotation has asked for several times and that were never detected at all.
+		std::vector<int>  NeverDetected() const;
+
+		bool IsKnownId(uint32_t aSkillId) const { return IdToSkills.count(aSkillId) != 0; }
+		// The skill the rotation currently wants on this key slot (-1 if none), for learning new skill IDs.
+		int  ExpectedSkillForSlot(const std::string& aSlot) const;
 
 		// A combat event with this skill ID was seen for the player.
 		Match OnCombat(uint32_t aSkillId, uint64_t aNowMs);
@@ -104,6 +145,8 @@ namespace rc
 		// Step at aPosition (absolute, opener first then the loop repeating). nullptr past the end.
 		const Step* StepAt(size_t aPosition) const;
 		size_t Position() const { return Pos; }
+		// Position of the step the player actually did last, or -1 right after a restart.
+		long long PreviousPosition() const { return PrevPos; }
 		bool   Finished() const { return StepAt(Pos) == nullptr; }
 		bool   Started() const { return Progressed; } // any step done since the last restart
 		bool   IsWithDone(size_t aPosition, size_t aWithIndex) const;
@@ -113,7 +156,8 @@ namespace rc
 		float CooldownScale = 0.8f; // 0.8 = assume alacrity, 1.0 = no alacrity
 
 	private:
-		void  AdvanceTo(size_t aNewPos, uint64_t aNowMs);
+		void  AdvanceTo(size_t aNewPos, uint64_t aNowMs, bool aCount = true);
+		void  RecordAdvance(size_t aOldPos, size_t aMatchedPos, uint64_t aNowMs);
 		void  NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs);
 		void  NoteWeapon(const Step& aDone);
 		bool  IsWeaponSet(const std::string& aSet) const;
@@ -124,10 +168,16 @@ namespace rc
 		size_t                                         Pos = 0;
 		uint64_t                                       LastAdvance = 0;
 		bool                                           Progressed = false;
+		long long                                      PrevPos = -1;
 		std::vector<uint64_t>                          LastAccept;   // per skill: last time it advanced the rotation
 		std::vector<uint64_t>                          LastSeen;     // per skill: last event of any kind
 		std::vector<uint64_t>                          LastCast;     // per skill: start of the most recent cast
 		std::string                                    CurWeapon;    // weapon set believed to be in hand, "" = unknown
+		std::vector<float>                             LearnedCd;    // per skill: recharge seen between the player's casts
+		std::vector<int>                               Unseen;       // per skill: times asked for and not done since last cast
+		FightStats                                     St;
+		Mistake                                        Mis;
+		uint64_t                                       LastStatAdvance = 0;
 		std::unordered_map<uint32_t, std::vector<int>> IdToSkills;
 		std::map<size_t, uint32_t>                     WithDone;     // position -> bitmask of ticked instants
 	};

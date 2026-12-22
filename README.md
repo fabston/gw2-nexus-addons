@@ -19,6 +19,7 @@ It only displays information. It never presses keys or sends input to the game.
 - The big icon is what to press now. Icons to the right are what comes next. Small icons under a skill are instants to press during it.
 - A `?` on an icon means "only if it is ready" (for example the elite).
 - Border colours: blue = Greatsword, orange = Hammer, yellow = Radiant Forge, purple = instants.
+- Weapon swap is its own tile: two arrows on a fade from the weapon in hand to the next one, with that weapon's name underneath.
 - The rotation restarts a few seconds after you leave combat.
 - Skill keys are read from your Guild Wars 2 key binds. Export them once in game: Options (F11) > Control Options > Export.
   The addon reads the newest export when it loads; **Read keys now** in the options re-reads it. You can also type keys by hand.
@@ -30,6 +31,13 @@ It only displays information. It never presses keys or sends input to the game.
   - Low health makes the overlay flash red and suggests your heal. Being downed pauses the rotation.
   - The game does not give addons real cooldowns or enemy break bars, so cooldowns are estimates and there is no break bar prompt.
 - **Open build guide** (General tab) opens the build page the rotation is based on.
+- **After each fight** a report shows how many steps you hit in order, what you skipped, which instants you forgot,
+  where you stalled, and any skill that was never detected (possibly not on your bar).
+- **Practice mode** adds a streak counter with your best, and calls out each skipped step.
+- **Sounds and screen flash:** beeps for low health, a chime when the elite is ready again, red screen edges while low.
+- **Cooldowns learn from you:** when two of your casts are about one recharge apart, that gap replaces the assumed recharge.
+- **Skill IDs learn from you:** if a cast with an unknown ID starts right after you press the expected skill's key twice,
+  the Advanced tab offers to add it to the rotation file. Check the name first; it is a guess from timing.
 - Nexus keybinds (unbound by default): toggle overlay, lock, restart rotation, skip step, step back.
 
 ## If a cast is not recognised
@@ -44,6 +52,22 @@ The log also shows health updates, kills and downed state as the addon sees them
 Every `.json` file in `addons/RotationCoach/rotations/` is a rotation. Copy `power_luminary.json`, edit the
 `skills`, `opener` and `loop` lists, and set `profession` / `specialization` so it is picked automatically.
 The `_help` block at the top of the file explains each field.
+
+With several rotations for the same elite spec, add `"map_types": ["instance"]` (or `open`, `wvw`, `pvp`) or
+`"maps": [1234]` to a file and it is picked automatically in those places.
+
+### Generate a rotation from a build guide
+
+`rotation-coach/tools/make_rotation.py` turns a guide's rotation shorthand plus the build's chat code into a rotation file,
+looking up names, IDs, icons and recharge times in the official Guild Wars 2 API:
+
+```
+python3 tools/make_rotation.py --name "My build" --source <guide link> --code "[&...]" \
+  --rotation rotation.txt -o my_build.json
+```
+
+Run it with `--help` for the shorthand it understands and for `--kit` (shrouds, forges, kits). The output is a starting
+point: copy it into the `rotations` folder, mark steps you do not always use as `"optional": true`, and check it in game.
 
 ## Build
 
