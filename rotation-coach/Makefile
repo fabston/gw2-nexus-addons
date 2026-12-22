@@ -30,11 +30,18 @@ $(OUT): $(OBJ)
 	$(CXX) $(OBJ) -o $@ $(LDFLAGS)
 	@echo "Built $@"
 
-build/default_rotation.inc: rotations/power_luminary.json
-	@mkdir -p build
-	(echo 'static const unsigned char kDefaultRotation[] = {'; xxd -i < $<; echo '};') > $@
+ROTATIONS := $(sort $(wildcard rotations/*.json))
 
-build/obj/src/entry.o: build/default_rotation.inc src/rotation.h src/gamebinds.h src/sound.h VERSION
+# Every file in rotations/ is built into the DLL and written to the addon folder on first load.
+build/rotations.inc: $(ROTATIONS)
+	@mkdir -p build
+	@: > $@; i=0; for f in $(ROTATIONS); do \
+		echo "static const unsigned char kRot_$$i[] = {" >> $@; xxd -i < $$f >> $@; echo "};" >> $@; i=$$((i+1)); done; \
+	echo "static const struct { const char* File; const unsigned char* Data; size_t Size; } kBuiltIn[] = {" >> $@; i=0; \
+	for f in $(ROTATIONS); do echo "	{ \"$$(basename $$f)\", kRot_$$i, sizeof(kRot_$$i) }," >> $@; i=$$((i+1)); done; \
+	echo "};" >> $@
+
+build/obj/src/entry.o: build/rotations.inc src/rotation.h src/gamebinds.h src/sound.h VERSION
 build/obj/src/gamebinds.o: src/gamebinds.h
 build/obj/src/sound.o: src/sound.h
 build/obj/src/rotation.o: src/rotation.h
@@ -49,6 +56,7 @@ build/obj/%.o: %.cpp
 
 test: build/engine_test
 	./build/engine_test rotations/power_luminary.json
+	@for f in $(ROTATIONS); do ./build/engine_test $$f --parse || exit 1; done
 
 build/engine_test: tests/engine_test.cpp src/rotation.cpp src/rotation.h src/gamebinds.cpp src/gamebinds.h
 	@mkdir -p build

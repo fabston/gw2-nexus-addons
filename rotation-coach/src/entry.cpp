@@ -33,7 +33,7 @@
 #include "rotation.h"
 #include "gamebinds.h"
 #include "sound.h"
-#include "default_rotation.inc" // generated: kDefaultRotation[]
+#include "rotations.inc" // generated: kBuiltIn[] = every file in rotations/
 
 using json = nlohmann::json;
 namespace fs = std::filesystem;
@@ -97,6 +97,9 @@ struct Settings_t
 	bool        ShowReport       = true;  // summary window after each fight
 	bool        PracticeMode     = false; // streak counter and mistake call-outs
 	bool        LearnIds         = true;  // suggest skill IDs seen right after a key press
+	bool        ShowAllBuilds    = false; // list other professions' rotations in the picker too
+	bool        SkipRecharging   = true;  // move past steps whose skill is estimated to be recharging
+	bool        InstantsInline   = true;  // instants sit in the main row after their skill, not in a second row
 	std::map<std::string, int> BestStreaks; // rotation file -> best streak ever
 	bool        LogBuffs         = false;
 	float       Scale            = 1.0f;
@@ -104,7 +107,8 @@ struct Settings_t
 	int         Upcoming         = 4;
 	int         Lookahead        = 4;
 	float       ResetDelay       = 4.0f;
-	uint64_t    DefaultRotationHash = 0; // fingerprint of the built-in rotation file last written to disk
+	std::map<std::string, uint64_t> BuiltInHashes; // file -> fingerprint of the built-in version last written to disk
+	std::map<std::string, std::string> SpecChoice;   // "profession:spec" -> rotation file the player picked for it
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
 };
@@ -324,6 +328,9 @@ static void LoadSettings()
 			Settings.ShowReport       = j.value("show_report", Settings.ShowReport);
 			Settings.PracticeMode     = j.value("practice_mode", Settings.PracticeMode);
 			Settings.LearnIds         = j.value("learn_ids", Settings.LearnIds);
+			Settings.ShowAllBuilds    = j.value("show_all_builds", Settings.ShowAllBuilds);
+			Settings.SkipRecharging   = j.value("skip_recharging", Settings.SkipRecharging);
+			Settings.InstantsInline   = j.value("instants_inline", Settings.InstantsInline);
 			if (j.contains("best_streaks") && j["best_streaks"].is_object())
 			{
 				for (auto it = j["best_streaks"].begin(); it != j["best_streaks"].end(); ++it) { Settings.BestStreaks[it.key()] = it.value().get<int>(); }
@@ -335,7 +342,20 @@ static void LoadSettings()
 			Settings.Lookahead        = j.value("lookahead", Settings.Lookahead);
 			Settings.ResetDelay       = j.value("reset_delay", Settings.ResetDelay);
 			Settings.RotationFile     = j.value("rotation_file", Settings.RotationFile);
-			Settings.DefaultRotationHash = strtoull(j.value("default_rotation_hash", std::string("0")).c_str(), nullptr, 16);
+			// older versions tracked only the Luminary file
+			uint64_t legacy = strtoull(j.value("default_rotation_hash", std::string("0")).c_str(), nullptr, 16);
+			if (legacy) { Settings.BuiltInHashes["power_luminary.json"] = legacy; }
+			if (j.contains("built_in_hashes") && j["built_in_hashes"].is_object())
+			{
+				for (auto it = j["built_in_hashes"].begin(); it != j["built_in_hashes"].end(); ++it)
+				{
+					Settings.BuiltInHashes[it.key()] = strtoull(it.value().get<std::string>().c_str(), nullptr, 16);
+				}
+			}
+			if (j.contains("spec_choice") && j["spec_choice"].is_object())
+			{
+				for (auto it = j["spec_choice"].begin(); it != j["spec_choice"].end(); ++it) { Settings.SpecChoice[it.key()] = it.value().get<std::string>(); }
+			}
 			if (j.contains("keys") && j["keys"].is_object())
 			{
 				for (int i = 0; i < kSlotCount; i++)
@@ -394,6 +414,9 @@ static void SaveSettings()
 		j["show_report"]        = Settings.ShowReport;
 		j["practice_mode"]      = Settings.PracticeMode;
 		j["learn_ids"]          = Settings.LearnIds;
+		j["show_all_builds"]    = Settings.ShowAllBuilds;
+		j["skip_recharging"]    = Settings.SkipRecharging;
+		j["instants_inline"]    = Settings.InstantsInline;
 		j["best_streaks"]       = json::object();
 		for (const auto& best : Settings.BestStreaks) { j["best_streaks"][best.first] = best.second; }
 		j["keys_source"]        = KeySource;
@@ -404,11 +427,15 @@ static void SaveSettings()
 		j["lookahead"]          = Settings.Lookahead;
 		j["reset_delay"]        = Settings.ResetDelay;
 		j["rotation_file"]      = Settings.RotationFile;
+		j["built_in_hashes"] = json::object();
+		for (const auto& h : Settings.BuiltInHashes)
 		{
 			char hash[24];
-			snprintf(hash, sizeof(hash), "%llx", (unsigned long long)Settings.DefaultRotationHash);
-			j["default_rotation_hash"] = hash;
+			snprintf(hash, sizeof(hash), "%llx", (unsigned long long)h.second);
+			j["built_in_hashes"][h.first] = hash;
 		}
+		j["spec_choice"] = json::object();
+		for (const auto& c : Settings.SpecChoice) { j["spec_choice"][c.first] = c.second; }
 		for (int i = 0; i < kSlotCount; i++)
 		{
 			j["keys"][kSlots[i]] = Settings.Keys[i];
@@ -598,36 +625,44 @@ static uint64_t Fnv1a(const char* aData, size_t aSize)
 	return h;
 }
 
-// Writes the built-in Luminary rotation to the addon folder. Without aOverwrite it only replaces a file that
-// is missing or is still an untouched copy of an older built-in version, so the player's own edits are kept.
+// Writes the built-in rotations to the addon folder. Without aOverwrite a file is only replaced when it is
+// missing or still an untouched copy of an older built-in version, so the player's own edits are kept.
 static void WriteDefaultRotation(bool aOverwrite)
 {
-	static const uint64_t kShippedBefore[] = { 0x19e0cf784f152f0dull /* v0.1.0 */, 0x3a068eeda72b904eull /* v0.2.0 */ };
+	static const uint64_t kLuminaryShippedBefore[] = { 0x19e0cf784f152f0dull /* v0.1.0 */, 0x3a068eeda72b904eull /* v0.2.0 */ };
 
 	std::error_code ec;
 	fs::path dir = AddonDir() / "rotations";
 	fs::create_directories(dir, ec);
-	fs::path file = dir / "power_luminary.json";
-	uint64_t builtIn = Fnv1a((const char*)kDefaultRotation, sizeof(kDefaultRotation));
 
-	if (!aOverwrite && fs::exists(file, ec))
+	for (const auto& builtIn : kBuiltIn)
 	{
-		std::ifstream in(file, std::ios::binary);
-		std::stringstream buffer;
-		buffer << in.rdbuf();
-		std::string onDisk = buffer.str();
-		uint64_t    current = Fnv1a(onDisk.data(), onDisk.size());
+		fs::path file = dir / builtIn.File;
+		uint64_t hash = Fnv1a((const char*)builtIn.Data, builtIn.Size);
 
-		if (current == builtIn) { return; }
-		bool untouched = current == Settings.DefaultRotationHash;
-		for (uint64_t old : kShippedBefore) { untouched |= current == old; }
-		if (!untouched) { return; } // edited by the player
+		if (!aOverwrite && fs::exists(file, ec))
+		{
+			std::ifstream in(file, std::ios::binary);
+			std::stringstream buffer;
+			buffer << in.rdbuf();
+			std::string onDisk = buffer.str();
+			uint64_t    current = Fnv1a(onDisk.data(), onDisk.size());
+
+			if (current == hash) { continue; }
+			auto known = Settings.BuiltInHashes.find(builtIn.File);
+			bool untouched = known != Settings.BuiltInHashes.end() && known->second == current;
+			if (strcmp(builtIn.File, "power_luminary.json") == 0)
+			{
+				for (uint64_t old : kLuminaryShippedBefore) { untouched |= current == old; }
+			}
+			if (!untouched) { continue; } // edited by the player
+		}
+
+		std::ofstream out(file, std::ios::binary | std::ios::trunc);
+		out.write((const char*)builtIn.Data, builtIn.Size);
+		Settings.BuiltInHashes[builtIn.File] = hash;
+		MarkDirty();
 	}
-
-	std::ofstream out(file, std::ios::binary | std::ios::trunc);
-	out.write((const char*)kDefaultRotation, sizeof(kDefaultRotation));
-	Settings.DefaultRotationHash = builtIn;
-	MarkDirty();
 }
 
 // Caller must hold Mutex.
@@ -716,15 +751,18 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 		// this exact map, then this kind of map, then a rotation with no preference.
 		uint32_t    mapId = MumbleLink ? MumbleLink->Context.MapID : 0;
 		std::string kind  = MapKind();
+		auto chosen = Settings.SpecChoice.find(std::to_string(aProf) + ":" + std::to_string(aSpec));
 		int best = -1;
 		for (size_t i = 0; i < Rotations.size(); i++)
 		{
 			const rc::Rotation& rot = Rotations[i];
 			if (rot.Profession != aProf || rot.Specialization != aSpec) { continue; }
 			int score = 0;
-			if (std::find(rot.Maps.begin(), rot.Maps.end(), mapId) != rot.Maps.end()) { score = 3; }
-			else if (!kind.empty() && std::find(rot.MapTypes.begin(), rot.MapTypes.end(), kind) != rot.MapTypes.end()) { score = 2; }
-			else if (rot.Maps.empty() && rot.MapTypes.empty()) { score = 1; }
+			if (chosen != Settings.SpecChoice.end() && chosen->second == rot.File) { score = 100; } // the player's own pick for this spec
+			else if (std::find(rot.Maps.begin(), rot.Maps.end(), mapId) != rot.Maps.end()) { score = 30; }
+			else if (!kind.empty() && std::find(rot.MapTypes.begin(), rot.MapTypes.end(), kind) != rot.MapTypes.end()) { score = 20; }
+			else if (rot.Maps.empty() && rot.MapTypes.empty()) { score = 10; }
+			if (rot.Preferred) { score += 1; }
 			if (score > best) { best = score; pick = (int)i; }
 		}
 	}
@@ -738,6 +776,7 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 	}
 	Engine.Lookahead     = Settings.Lookahead;
 	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f;
+	Engine.SkipRecharging = Settings.SkipRecharging;
 }
 
 ///----------------------------------------------------------------------------------------------------
@@ -1209,6 +1248,7 @@ static void RenderOverlay()
 			float icon      = aKind == 0 ? big : small;
 			float instSize  = aKind == 0 ? inst : inst * 0.72f;
 			float withWidth = step->With.empty() ? 0.0f : step->With.size() * instSize + (step->With.size() - 1) * gap * 0.5f;
+			if (Settings.InstantsInline) { withWidth = 0.0f; } // drawn in the row itself, after the skill
 			columns.push_back(Column{ aPos, step, icon, std::max(icon, withWidth), aKind });
 		};
 		// the dimmed tile on the left is the step the player really just did; there is none right after a restart
@@ -1281,7 +1321,31 @@ static void RenderOverlay()
 				labelRow = std::max(labelRow, size.y);
 			}
 
-			if (!col.Step->With.empty())
+			if (!col.Step->With.empty() && Settings.InstantsInline)
+			{
+				// "2 + Effulgent Stance + F1 + F2": the instants follow their skill in the same row, joined by a plus
+				float   tile     = col.Kind == 0 ? small : small * 0.86f;
+				float   plusSize = std::max(12.0f, tile * 0.42f);
+				ImFont* font     = ImGui::GetFont();
+				ImVec2  plusDim  = font->CalcTextSizeA(plusSize, FLT_MAX, 0.0f, "+");
+				float   wx       = x + col.Width;
+				for (size_t w = 0; w < col.Step->With.size(); w++)
+				{
+					float midY = origin.y + big * 0.5f;
+					OutlinedText(dl, plusSize, ImVec2(wx + gap * 0.35f, midY - plusDim.y * 0.5f), IM_COL32(255, 255, 255, (int)(220 * style.Alpha)), "+", style.Alpha);
+					wx += plusDim.x + gap * 0.7f;
+
+					IconStyle wstyle;
+					wstyle.Alpha  = style.Alpha;
+					wstyle.Border = 1.5f * scale;
+					wstyle.Done   = Engine.IsWithDone(col.Pos, w);
+					if (col.Kind >= 0) { wstyle.Cooldown = Engine.Remaining(col.Step->With[w], now); }
+					DrawSkill(dl, rot->Skills[col.Step->With[w]], ImVec2(wx, midY - tile * 0.5f), tile, wstyle);
+					wx += tile;
+				}
+				x = wx - col.Width; // the shared "next column" step below adds the width back
+			}
+			else if (!col.Step->With.empty())
 			{
 				anyWith = true;
 				float instSize  = col.Kind == 0 ? inst : inst * 0.72f;
@@ -1336,6 +1400,17 @@ static void RenderOverlay()
 			}
 			if (!extra.empty()) { ImGui::TextUnformatted(extra.c_str()); }
 			if (!current->Note.empty()) { ImGui::TextDisabled("%s", current->Note.c_str()); }
+		}
+
+		// --- at the start but (as far as the addon knows) still holding the other weapon
+		if (current && !Engine.Started() && !InCombat && !Engine.CurrentWeapon().empty())
+		{
+			std::string first = isWeapon(rot->Skills[current->Skill].Set) ? rot->Skills[current->Skill].Set : weaponNear(pos, true);
+			if (!first.empty() && first != Engine.CurrentWeapon())
+			{
+				ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "Still holding %s? Swap to %s to start.",
+								   rot->SetName(Engine.CurrentWeapon()).c_str(), rot->SetName(first).c_str());
+			}
 		}
 
 		// --- practice mode: streak and what was just skipped
@@ -1516,7 +1591,7 @@ static void BuildReportLocked(const rc::FightStats& aStats)
 
 	char line[256];
 	ReportLines.clear();
-	ReportLines.push_back(rot->Name);
+	ReportLines.push_back(rot->DisplayName());
 
 	uint64_t seconds = (aStats.End - aStats.Start) / 1000;
 	snprintf(line, sizeof(line), "%llu:%02llu fighting, %d steps", (unsigned long long)(seconds / 60), (unsigned long long)(seconds % 60), aStats.Steps);
@@ -1644,7 +1719,7 @@ static void RenderSequenceWindow()
 				ImGui::Spacing();
 			};
 
-			ImGui::TextUnformatted(rot->Name.c_str());
+			ImGui::TextUnformatted(rot->DisplayName().c_str());
 			ImGui::TextDisabled("Hover a skill for its name. The thick border is where the overlay is now.");
 			ImGui::Separator();
 			section("First time through", rot->Opener, inOpener);
@@ -1786,7 +1861,7 @@ static void AddonRender()
 		if (!InCombat && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f))
 		{
 			if (Engine.Stats().Steps > 0) { BuildReportLocked(Engine.TakeStats()); }
-			if (Engine.Started()) { Engine.SmartRestart(now); }
+			if (Engine.Started()) { Engine.SmartRestart(now, true); } // fight over: back to the first step
 		}
 		if (InCombat && ReportAutoOpened) { ReportOpen = false; ReportAutoOpened = false; }
 	}
@@ -1842,21 +1917,44 @@ static void OptionsGeneral(bool& aChanged)
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
 		const rc::Rotation* active = Engine.GetRotation();
-		std::string preview = Settings.RotationFile.empty()
-			? std::string("Automatic") + (active ? " - " + active->Name : " - none for this character")
-			: (active ? active->Name : Settings.RotationFile);
+		// Picking a rotation for the character's own elite spec is remembered for that spec, so other characters
+		// keep choosing automatically. Picking one for a different spec forces it everywhere until set back.
+		uint32_t    prof    = MumbleId ? (uint32_t)MumbleId->Profession : 0;
+		uint32_t    spec    = MumbleId ? MumbleId->Specialization : 0;
+		std::string specKey = std::to_string(prof) + ":" + std::to_string(spec);
+		bool        forced  = !Settings.RotationFile.empty();
+		bool        chosen  = Settings.SpecChoice.count(specKey) != 0;
+
+		std::string preview = active ? active->DisplayName() : std::string("None for this character");
+		if (!forced && !chosen) { preview = "Automatic - " + preview; }
 		if (ImGui::BeginCombo("Rotation", preview.c_str()))
 		{
-			if (ImGui::Selectable("Automatic (match my profession and elite spec)", Settings.RotationFile.empty()))
+			if (ImGui::Selectable("Automatic", !forced && !chosen))
 			{
-				Settings.RotationFile.clear(); ReselectRotation = true; aChanged = true;
+				Settings.RotationFile.clear(); Settings.SpecChoice.erase(specKey); ReselectRotation = true; aChanged = true;
 			}
-			for (const rc::Rotation& rot : Rotations)
+			// this character's elite spec first, then its other specs; other professions only if asked for
+			for (int pass = 0; pass < 3; pass++)
 			{
-				std::string label = rot.Name + "##" + rot.File;
-				if (ImGui::Selectable(label.c_str(), Settings.RotationFile == rot.File))
+				if (pass == 2 && !Settings.ShowAllBuilds) { break; }
+				bool header = false;
+				for (const rc::Rotation& rot : Rotations)
 				{
-					Settings.RotationFile = rot.File; ReselectRotation = true; aChanged = true;
+					bool mine = rot.Profession == prof && rot.Specialization == spec;
+					int  group = mine ? 0 : rot.Profession == prof ? 1 : 2;
+					if (group != pass) { continue; }
+					if (!header)
+					{
+						ImGui::TextDisabled(pass == 0 ? "For this elite spec" : pass == 1 ? "Other elite specs of this profession" : "Other professions");
+						header = true;
+					}
+					std::string label = rot.DisplayName() + "##" + rot.File;
+					if (ImGui::Selectable(label.c_str(), active && active->File == rot.File))
+					{
+						if (mine) { Settings.SpecChoice[specKey] = rot.File; Settings.RotationFile.clear(); }
+						else      { Settings.RotationFile = rot.File; }
+						ReselectRotation = true; aChanged = true;
+					}
 				}
 			}
 			ImGui::EndCombo();
@@ -1944,6 +2042,8 @@ static void OptionsSmart(bool& aChanged)
 	aChanged |= ImGui::Checkbox("When my target dies, restart on the best step right away", &Settings.RestartOnKill);
 	HelpMarker("Starts on the weapon you are holding and leaves out skills that are still recharging,\ninstead of waiting to leave combat and starting from the top.");
 
+	if (ImGui::Checkbox("Skip skills that are still recharging", &Settings.SkipRecharging)) { aChanged = true; ReselectRotation = true; }
+	HelpMarker("If the next skill was used recently and is estimated to need more than 1.5s, the overlay moves on to the next one\ninstead of telling you to press it. Recharge is estimated from your own casts; the game does not report it.");
 	if (ImGui::Checkbox("Assume alacrity for cooldown estimates", &Settings.AssumeAlacrity)) { aChanged = true; ReselectRotation = true; }
 	HelpMarker("The game does not tell addons real cooldowns, so they are estimated from when you cast.\nOn: 20% faster recharge (normal in groups). Off: base recharge.");
 
@@ -1999,6 +2099,8 @@ static void OptionsLook(bool& aChanged)
 	aChanged |= ImGui::SliderFloat("Background darkness", &Settings.BackgroundAlpha, 0.0f, 1.0f, "%.2f");
 	ImGui::PopItemWidth();
 	ImGui::Spacing();
+	aChanged |= ImGui::Checkbox("Instants in the same row as their skill", &Settings.InstantsInline);
+	HelpMarker("On: reads like the guide, \"2 + Effulgent Stance + F1 + F2\".\nOff: instants sit in a second row of small icons under the skill they belong to.");
 	aChanged |= ImGui::Checkbox("Key labels on the icons", &Settings.ShowKeys);
 	aChanged |= ImGui::Checkbox("Skill name and tip under the icons", &Settings.ShowText);
 	aChanged |= ImGui::Checkbox("Show the step I just did (dimmed)", &Settings.ShowPrevious);
@@ -2015,6 +2117,8 @@ static void OptionsAdvanced(bool& aChanged)
 	{
 		aChanged |= ImGui::Checkbox("Hide on characters without a matching rotation", &Settings.OnlyMatchingSpec);
 	}
+	aChanged |= ImGui::Checkbox("List other professions' builds in the rotation picker", &Settings.ShowAllBuilds);
+	HelpMarker("Off: the picker only shows builds for the profession you are playing.");
 
 	ImGui::Spacing();
 	ImGui::Separator();
@@ -2050,8 +2154,8 @@ static void OptionsAdvanced(bool& aChanged)
 	if (ImGui::Button("Reload rotation files")) { LoadRotationsLocked(); }
 	HelpMarker("Re-reads the rotation files after you edit them.");
 	ImGui::SameLine();
-	if (ImGui::Button("Restore built-in Luminary rotation")) { WriteDefaultRotation(true); LoadRotationsLocked(); }
-	HelpMarker("Overwrites power_luminary.json with the version built into the addon.");
+	if (ImGui::Button("Restore built-in rotations")) { WriteDefaultRotation(true); LoadRotationsLocked(); }
+	HelpMarker("Overwrites the rotation files that ship with the addon with their built-in versions. Files you added are not touched.");
 	for (const std::string& err : LoadErrors) { ImGui::TextColored(ImVec4(1.0f, 0.45f, 0.4f, 1.0f), "%s", err.c_str()); }
 	ImGui::TextDisabled("Rotation files: %s", (AddonDir() / "rotations").string().c_str());
 }

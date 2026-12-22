@@ -51,6 +51,11 @@ namespace rc
 
 			Name           = root.value("name", std::string("Unnamed rotation"));
 			Source         = root.value("source", std::string());
+			Preferred      = root.value("default", false);
+			if (root.contains("tags") && root["tags"].is_array())
+			{
+				for (const json& t : root["tags"]) { Tags.push_back(t.get<std::string>()); }
+			}
 			Profession     = root.value("profession", 0u);
 			Specialization = root.value("specialization", 0u);
 
@@ -87,6 +92,18 @@ namespace rc
 				}
 				index[s.Key] = (int)Skills.size();
 				Skills.push_back(std::move(s));
+			}
+
+			// "resets" names other skills, so it is resolved once every skill is known
+			for (auto it = root["skills"].begin(); it != root["skills"].end(); ++it)
+			{
+				if (!it.value().contains("resets")) { continue; }
+				for (const json& r : it.value()["resets"])
+				{
+					auto target = index.find(r.get<std::string>());
+					if (target == index.end()) { aError = "skill '" + it.key() + "' resets unknown skill '" + r.get<std::string>() + "'"; return false; }
+					Skills[index[it.key()]].Resets.push_back(target->second);
+				}
 			}
 
 			if (!ParseSteps(root.value("opener", json()), index, Opener, aError)) { return false; }
@@ -132,6 +149,13 @@ namespace rc
 			return false;
 		}
 		return true;
+	}
+
+	std::string Rotation::DisplayName() const
+	{
+		std::string out;
+		for (const std::string& tag : Tags) { out += "[" + tag + "] "; }
+		return out + Name;
 	}
 
 	std::string Rotation::SetName(const std::string& aSet) const
@@ -226,6 +250,7 @@ namespace rc
 				}
 				LastCast[skill] = aNowMs;
 				Unseen[skill]   = 0;
+				for (int reset : Rot->Skills[skill].Resets) { LastCast[reset] = 0; } // that skill is ready again
 			}
 			LastSeen[skill] = aNowMs;
 		}
@@ -252,22 +277,27 @@ namespace rc
 		for (int i = 0; i < 8; i++)
 		{
 			const Step* step = StepAt(Pos);
-			if (!step || !step->Optional || Remaining(step->Skill, aNowMs) < 0.75f) { break; }
+			if (!step) { break; }
+			float left = Remaining(step->Skill, aNowMs);
+			// optional steps drop out as soon as they are recharging; required ones only when the wait would be
+			// long enough to matter, and only if the player wants that
+			bool skip = step->Optional ? left >= 0.75f : (SkipRecharging && left >= 1.5f);
+			if (!skip) { break; }
 			Pos++;
 			moved = true;
 		}
 		return moved;
 	}
 
-	void Engine::SmartRestart(uint64_t aNowMs)
+	void Engine::SmartRestart(uint64_t aNowMs, bool aFromTop)
 	{
 		if (!Rot) { return; }
 		size_t pick = 0;
 
 		// The opener assumes everything is ready and that its first weapon is in hand.
-		bool openerOk = !Rot->Opener.empty() &&
-						(CurWeapon.empty() || !IsWeaponSet(Rot->Skills[Rot->Opener[0].Skill].Set) || Rot->Skills[Rot->Opener[0].Skill].Set == CurWeapon);
-		for (size_t i = 0; openerOk && i < Rot->Opener.size(); i++)
+		bool openerOk = aFromTop || (!Rot->Opener.empty() &&
+						(CurWeapon.empty() || !IsWeaponSet(Rot->Skills[Rot->Opener[0].Skill].Set) || Rot->Skills[Rot->Opener[0].Skill].Set == CurWeapon));
+		for (size_t i = 0; !aFromTop && openerOk && i < Rot->Opener.size(); i++)
 		{
 			if (Remaining(Rot->Opener[i].Skill, aNowMs) > 2.0f) { openerOk = false; }
 		}

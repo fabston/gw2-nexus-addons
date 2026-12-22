@@ -28,6 +28,20 @@ int main(int argc, char** argv)
 	std::string  err;
 	if (!rot.Parse(buffer.str(), err)) { printf("FAIL parse: %s\n", err.c_str()); return 1; }
 
+	// "engine_test <file> --parse": only check that a rotation file loads and every step can be walked
+	if (argc > 2 && std::string(argv[2]) == "--parse")
+	{
+		rc::Engine walk;
+		walk.SetRotation(&rot);
+		for (size_t i = 0; i < rot.Opener.size() + rot.Loop.size() * 2; i++)
+		{
+			if (!walk.StepAt(walk.Position())) { printf("FAIL %s: no step at %zu\n", argv[1], i); return 1; }
+			walk.Skip(1000 + i);
+		}
+		printf("ok   %s  (%zu skills, %zu + %zu steps)\n", argv[1], rot.Skills.size(), rot.Opener.size(), rot.Loop.size());
+		return 0;
+	}
+
 	CHECK(rot.Profession == 1);
 	CHECK(rot.Specialization == 81);
 	CHECK(rot.Opener.size() == 31);
@@ -175,7 +189,7 @@ int main(int argc, char** argv)
 		CHECK(s.OnCombat(9194, n += 1000) == rc::Match::Advanced);  // Mighty Blow
 		CHECK(s.Started());
 
-		s.SmartRestart(n += 500);                                   // target died while on hammer
+		s.SmartRestart(n += 5000);                                  // target died while on hammer
 		CHECK(Current(s).Key == "ham2");                            // restarts on the hammer block, not Greatsword 4
 		CHECK(s.Position() == 31 + 15);
 		CHECK(!s.Started());
@@ -264,6 +278,42 @@ int main(int argc, char** argv)
 		v.SmartRestart(3000000 + 500000);
 		CHECK(v.PreviousPosition() == -1);                     // restart: no leftover "Swap" in front of Greatsword 4
 		CHECK(rot.Opener[5].LineEnd && rot.Opener[14].LineEnd && !rot.Opener[0].LineEnd);
+	}
+
+	// --- recharging skills are skipped, resets make them ready, and a fight's end goes back to the top
+	{
+		rc::Engine q;
+		q.SetRotation(&rot);
+		uint64_t n = 7000000;
+		for (int i = 0; i < 15; i++) { q.Skip(n); }                 // start of the hammer line
+		CHECK(Current(q).Key == "ham2");
+		CHECK(q.OnCombat(9194, n += 1000) == rc::Match::Advanced);  // Mighty Blow, 4s base
+		CHECK(Current(q).Key == "ham4");
+		CHECK(q.OnCombat(9124, n += 800) == rc::Match::Advanced);   // Banish resets Mighty Blow
+		CHECK(Current(q).Key == "ham2");                            // ... so it is offered again, not skipped
+		CHECK(q.OnCombat(9194, n += 900) == rc::Match::Advanced);
+		CHECK(Current(q).Key == "ham3");
+		CHECK(q.CurrentWeapon() == "hammer");
+
+		// fight ends while holding the hammer: back to the very first step
+		q.SmartRestart(n += 6000, true);
+		CHECK(q.Position() == 0);
+		CHECK(Current(q).Key == "gs4");
+		CHECK(q.CurrentWeapon() == "hammer");                       // the overlay uses this to say "swap first"
+
+		// Symbol of Resolution was just used (12s base, 9.6s assumed): a restart moves past it to Leap of Faith
+		rc::Engine w;
+		w.SetRotation(&rot);
+		CHECK(w.OnCombat(9146, n += 1000) == rc::Match::Advanced);
+		w.SmartRestart(n += 2000);
+		CHECK(Current(w).Key == "gs3");
+		w.SmartRestart(n += 9000);                                  // ready again
+		CHECK(Current(w).Key == "gs4");
+
+		w.SkipRecharging = false;                                   // the player can turn this off
+		CHECK(w.OnCombat(9146, n += 1000) == rc::Match::Advanced);
+		w.SmartRestart(n += 2000);
+		CHECK(Current(w).Key == "gs4");
 	}
 
 	// --- display names for sets

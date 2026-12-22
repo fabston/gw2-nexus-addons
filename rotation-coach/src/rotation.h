@@ -32,6 +32,7 @@ namespace rc
 		uint32_t              DedupeMs   = 800;
 		float                 Cooldown   = 0.0f; // base recharge in seconds; 0 = not tracked
 		bool                  Announce   = false; // cue the player when it comes off cooldown
+		std::vector<int>      Resets;             // skills whose recharge this one finishes (e.g. Banish -> Mighty Blow)
 	};
 
 	struct Step
@@ -57,6 +58,11 @@ namespace rc
 		std::string        Name;
 		std::string        Source;
 		std::string        File;
+		std::vector<std::string> Tags;    // labels such as Fractals, shown in front of the name
+		bool               Preferred = false; // wins when several rotations fit the same elite spec equally
+
+		// Name with its tags in front, e.g. "[Fractals] Power Luminary DPS".
+		std::string DisplayName() const;
 		uint32_t           Profession     = 0;
 		uint32_t           Specialization = 0;
 		std::vector<Skill> Skills;
@@ -114,7 +120,8 @@ namespace rc
 		void Reset();
 		// Restart for a new target mid-fight: picks the best place to start from the weapon currently
 		// held and what is still recharging, instead of always starting at the top.
-		void SmartRestart(uint64_t aNowMs);
+		// aFromTop: the fight is over, so go back to the very first step whatever weapon is in hand.
+		void SmartRestart(uint64_t aNowMs, bool aFromTop = false);
 		// Moves past optional steps whose skill is still recharging. Returns true if the position changed.
 		bool SettleSkips(uint64_t aNowMs);
 
@@ -154,6 +161,7 @@ namespace rc
 
 		int   Lookahead     = 4;    // how many steps ahead a cast may match (resync after skipped steps)
 		float CooldownScale = 0.8f; // 0.8 = assume alacrity, 1.0 = no alacrity
+		bool  SkipRecharging = true; // also move past required steps whose skill is estimated to be recharging
 
 	private:
 		void  AdvanceTo(size_t aNewPos, uint64_t aNowMs, bool aCount = true);

@@ -1,7 +1,9 @@
 # Fabston Rotation Coach (Guild Wars 2 / Nexus addon)
 
 An overlay that shows which skill to press next and follows along as you cast.
-Ships with one rotation: **Power Luminary DPS** from <https://guildjen.com/power-luminary-dps-build/>.
+Ships with four GuildJen fractal builds, shown with a `[Fractals]` label: Power Luminary DPS, Heal DPS Luminary Support,
+Power Dragonhunter DPS and Power Spellbreaker DPS. Only the Power Luminary one was written and reviewed by hand; the other
+three were generated from the guide text and need checking in game.
 
 It only displays information. It never presses keys or sends input to the game.
 
@@ -16,17 +18,19 @@ It only displays information. It never presses keys or sends input to the game.
 ## Use
 
 - Log in on a Luminary. The overlay appears; drag it where you want it, then tick **Lock position** in the addon options.
-- The big icon is what to press now. Icons to the right are what comes next. Small icons under a skill are instants to press during it.
+- The big icon is what to press now. Icons to the right are what comes next. Tiles joined by a `+` are instants to press during the skill before them.
+- When a fight ends the rotation goes back to its first step, with a reminder to swap if you ended on the other weapon.
 - A `?` on an icon means "only if it is ready" (for example the elite).
 - Border colours: blue = Greatsword, orange = Hammer, yellow = Radiant Forge, purple = instants.
 - Weapon swap is its own tile: two arrows on a fade from the weapon in hand to the next one, with that weapon's name underneath.
 - The rotation restarts a few seconds after you leave combat.
+- With more than one rotation for your elite spec, pick one in the General tab; the choice is remembered for that spec.
 - Skill keys are read from your Guild Wars 2 key binds. Export them once in game: Options (F11) > Control Options > Export.
   The addon reads the newest export when it loads; **Read keys now** in the options re-reads it. You can also type keys by hand.
 - The first pass through the rotation is GuildJen's four-line example exactly. After that it repeats, with the elite,
   Greatsword 5 and Forge 3 marked `?` because they are not always ready or needed.
 - **Smart help** (options tab):
-  - Cooldowns are estimated from when you cast. Optional steps drop out while their skill recharges, and instants show a countdown.
+  - Cooldowns are estimated from when you cast. A step whose skill is still recharging is skipped (toggle in Smart help), and tiles show a countdown.
   - When your target dies the rotation restarts at once, on the weapon you are holding, without the skills still recharging.
   - Low health makes the overlay flash red and suggests your heal. Being downed pauses the rotation.
   - The game does not give addons real cooldowns or enemy break bars, so cooldowns are estimates and there is no break bar prompt.

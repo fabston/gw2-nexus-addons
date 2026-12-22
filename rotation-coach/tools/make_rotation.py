@@ -106,14 +106,14 @@ class Builder:
         self.last = {}        # (context, slot) -> skill id used last, for 44 / 111
 
     # ---- skill definitions -------------------------------------------------
-    def define(self, key, skill_id, slot, group, detect=None, with_cd=False):
+    def define(self, key, skill_id, slot, group, detect=None, with_cd=False, alias=False):
         skill = self.cache[skill_id]
         ids = [skill_id]
-        if group == "instant":  # the API lists some skills under two IDs
+        if group == "instant" or alias:  # the API lists some skills under two IDs
             ids += [s["id"] for s in self.cache.values()
                     if s["name"] == skill["name"] and s["id"] != skill_id and s.get("slot") == skill.get("slot")]
         entry = {"name": skill["name"], "slot": slot, "set": group}
-        if with_cd and recharge(skill) >= 10:
+        if with_cd and recharge(skill) >= (3 if slot.startswith("w") else 10):
             entry["cd"] = recharge(skill)
             if slot == "elite":
                 entry["announce"] = True
@@ -151,7 +151,8 @@ class Builder:
         self.last = {(self.context, index): skill_id}
         step = sum(1 for k in self.skills if k.startswith("%s_%d" % (group, index)))
         key = next((k for k, v in self.skills.items() if v["ids"] == [skill_id] and v["set"] == group), None)
-        return key or self.define("%s_%d%s" % (group, index, "abc"[step] if step < 3 else str(step)), skill_id, "w%d" % index, group)
+        # weapon recharge is tracked so recharging skills can be skipped; kit skills are left out (traits change them)
+        return key or self.define("%s_%d%s" % (group, index, "abc"[step] if step < 3 else str(step)), skill_id, "w%d" % index, group, with_cd=(kind == "weapon"))
 
     def named_skill(self, text):
         wanted = text.strip().lower()
@@ -160,6 +161,15 @@ class Builder:
             slot = "Profession_" + m.group(1)
             options = [s for s in self.cache.values() if s.get("slot") == slot and "flip" not in s.get("flags", [])]
             options = [s for s in options if s.get("specialization") == self.spec] or [s for s in options if not s.get("specialization")]
+            # some professions have one F skill per weapon (warrior bursts): take the one for the weapon in hand
+            if self.context and self.context[0] == "weapon":
+                main = self.context[1].partition("/")[0].lower()
+                mine = [s for s in options if s.get("weapon_type", "None").lower() == main]
+                if mine:
+                    key = "f%s_%s" % (m.group(1), main)
+                    mine.sort(key=lambda s: (0 if s.get("flip_skill") else 1, s["id"]))
+                    return self.define(key, mine[0]["id"], "f" + m.group(1), main, "both", alias=True)
+                options = [s for s in options if s.get("weapon_type", "None") == "None"] or options
             # the entry skill is the one that flips into another, not the result
             options.sort(key=lambda s: (0 if s.get("flip_skill") else 1, s["id"]))
             if not options:
@@ -191,7 +201,7 @@ class Builder:
         low = text.lower()
         if not text:
             return []
-        if low in ("swap", "weapon swap"):
+        if low in ("swap", "weapon swap", "swap weapon", "swap weapons"):
             self.skills.setdefault("swap", {"name": "Weapon Swap", "slot": "swap", "set": "swap", "ids": ["weapon_swap"], "detect": "both", "icon": ""})
             self.last = {}
             other = [w for w in self.weapon_names if w != self.weapon]
@@ -213,6 +223,10 @@ class Builder:
                 self.context = ("weapon", self.weapon)
             return [self.define("exit_" + name, kit["exit"], "f4", name, "both")]
 
+        # a full skill name wins over reading its first word as a weapon ("Sword of Justice")
+        if any(sk["name"].lower() == low for sk in self.cache.values()):
+            return [self.named_skill(text)]
+
         # "<weapon or kit> <rest>"
         first, _, rest = text.partition(" ")
         if first.lower() in self.kits:
@@ -231,7 +245,7 @@ class Builder:
     def parse(self, lines):
         # weapons named anywhere in the text, so "Swap" knows where it goes
         names = []
-        for word in re.findall(r"[A-Za-z]+(?:/[A-Za-z]+)?", " ".join(lines)):
+        for word in re.findall(r"([A-Za-z]+(?:/[A-Za-z]+)?)\s+(?:[1-5]|F[1-7]\b)", " ".join(lines)):
             if any(word.partition("/")[0].lower() == n.lower() for n in self.prof["weapons"]) and word not in names:
                 names.append(word)
         self.weapon_names = names
@@ -259,7 +273,9 @@ def main():
     parser.add_argument("--name", required=True, help="rotation name shown in the addon")
     parser.add_argument("--source", default="", help="link to the build guide")
     parser.add_argument("--code", required=True, help="the build's chat code, [&...]")
-    parser.add_argument("--rotation", required=True, help="text file with the rotation lines")
+    parser.add_argument("--rotation", required=True, help="text file with the rotation lines (the opener; also the loop unless --loop is given)")
+    parser.add_argument("--loop", help="text file with the lines that repeat after the opener")
+    parser.add_argument("--tag", action="append", help="label shown in front of the name, e.g. Fractals")
     parser.add_argument("--kit", action="append", help="NAME:enter=ID,exit=ID,1=ID,...  (kits, shrouds, forges)")
     parser.add_argument("-o", "--output", required=True)
     args = parser.parse_args()
@@ -267,17 +283,36 @@ def main():
     lines = [l.strip() for l in open(args.rotation, encoding="utf-8") if l.strip() and not l.startswith("#")]
     builder = Builder(args)
     steps = builder.parse(lines)
+    loop_steps = steps
+    if args.loop:
+        loop_lines = [l.strip() for l in open(args.loop, encoding="utf-8") if l.strip() and not l.startswith("#")]
+        loop_steps = builder.parse(loop_lines)
+        lines = lines + ["(then repeating)"] + loop_lines
+
+    # Where the guide uses a skill again sooner than its base recharge allows, something (a trait, a reset)
+    # shortens it. The base number would make the addon skip the second use, so it is not tracked there.
+    for sequence in (steps, loop_steps + loop_steps):
+        last_seen = {}
+        for position, step in enumerate(sequence):
+            key = step["skill"]
+            cooldown = builder.skills[key].get("cd")
+            if cooldown and key in last_seen and (position - last_seen[key]) < cooldown * 0.6:
+                del builder.skills[key]["cd"]
+                print("Note: %s is used again after %d steps; its %ss recharge is not tracked." %
+                      (builder.skills[key]["name"], position - last_seen[key], cooldown), file=sys.stderr)
+            last_seen[key] = position
 
     out = {
         "name": args.name,
         "source": args.source,
+        "tags": args.tag or [],
         "profession": builder.prof_id,
         "specialization": builder.spec,
         "weapons": builder.weapons,
         "_generated_from": lines,
         "skills": builder.skills,
         "opener": steps,
-        "loop": steps,
+        "loop": loop_steps,
     }
     heal = builder.bar[0]
     if heal:
