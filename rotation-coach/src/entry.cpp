@@ -109,6 +109,9 @@ struct Settings_t
 	float       ResetDelay       = 4.0f;
 	std::map<std::string, uint64_t> BuiltInHashes; // file -> fingerprint of the built-in version last written to disk
 	std::map<std::string, std::string> SpecChoice;   // "profession:spec" -> rotation file the player picked for it
+	std::map<std::string, std::map<std::string, std::string>> SlotOverride; // rotation file -> skill key -> bar slot
+	std::map<std::string, std::map<std::string, std::vector<uint32_t>>> LearnedIds; // rotation file -> skill key -> extra event IDs
+	bool        AutoSlots        = true;  // work out which utility slot a skill is in from the keys actually pressed
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
 };
@@ -183,6 +186,12 @@ struct IdSuggestion
 	int         Count;
 	bool        Ignored;
 };
+// Working out the player's real bar layout: when each slot's key was last pressed, and how much evidence
+// there is that a skill sits in a different utility slot than the rotation file says.
+static uint64_t                  LastSlotPress[kSlotCount] = {};
+static std::map<std::string, std::map<std::string, int>> SlotEvidence; // skill key -> slot -> score
+static std::string               PendingAlert;                         // shown from the render thread
+
 static int                       PendingKeySkill = -1;
 static uint64_t                  PendingKeyAt    = 0;
 static std::vector<IdSuggestion> Suggestions;
@@ -352,6 +361,26 @@ static void LoadSettings()
 					Settings.BuiltInHashes[it.key()] = strtoull(it.value().get<std::string>().c_str(), nullptr, 16);
 				}
 			}
+			if (j.contains("slot_override") && j["slot_override"].is_object())
+			{
+				for (auto file = j["slot_override"].begin(); file != j["slot_override"].end(); ++file)
+				{
+					if (!file.value().is_object()) { continue; }
+					for (auto skill = file.value().begin(); skill != file.value().end(); ++skill) { Settings.SlotOverride[file.key()][skill.key()] = skill.value().get<std::string>(); }
+				}
+			}
+			Settings.AutoSlots = j.value("auto_slots", Settings.AutoSlots);
+			if (j.contains("learned_ids") && j["learned_ids"].is_object())
+			{
+				for (auto file = j["learned_ids"].begin(); file != j["learned_ids"].end(); ++file)
+				{
+					if (!file.value().is_object()) { continue; }
+					for (auto skill = file.value().begin(); skill != file.value().end(); ++skill)
+					{
+						for (const json& id : skill.value()) { Settings.LearnedIds[file.key()][skill.key()].push_back(id.get<uint32_t>()); }
+					}
+				}
+			}
 			if (j.contains("spec_choice") && j["spec_choice"].is_object())
 			{
 				for (auto it = j["spec_choice"].begin(); it != j["spec_choice"].end(); ++it) { Settings.SpecChoice[it.key()] = it.value().get<std::string>(); }
@@ -433,6 +462,17 @@ static void SaveSettings()
 			char hash[24];
 			snprintf(hash, sizeof(hash), "%llx", (unsigned long long)h.second);
 			j["built_in_hashes"][h.first] = hash;
+		}
+		j["slot_override"] = json::object();
+		for (const auto& file : Settings.SlotOverride)
+		{
+			for (const auto& skill : file.second) { j["slot_override"][file.first][skill.first] = skill.second; }
+		}
+		j["auto_slots"] = Settings.AutoSlots;
+		j["learned_ids"] = json::object();
+		for (const auto& file : Settings.LearnedIds)
+		{
+			for (const auto& skill : file.second) { j["learned_ids"][file.first][skill.first] = skill.second; }
 		}
 		j["spec_choice"] = json::object();
 		for (const auto& c : Settings.SpecChoice) { j["spec_choice"][c.first] = c.second; }
@@ -700,6 +740,33 @@ static void LoadRotationsLocked()
 			Log(LOGL_WARNING, "Rotation " + path.filename().string() + " failed to load: " + err);
 		}
 	}
+	// Utility skills can sit in any of the three utility slots on the player's own bar; apply what they set.
+	for (rc::Rotation& rot : Rotations)
+	{
+		auto file = Settings.SlotOverride.find(rot.File);
+		if (file == Settings.SlotOverride.end()) { continue; }
+		for (rc::Skill& skill : rot.Skills)
+		{
+			auto slot = file->second.find(skill.Key);
+			if (slot != file->second.end()) { skill.Slot = slot->second; }
+		}
+	}
+	// ... and the extra event IDs learned for skills while playing.
+	for (rc::Rotation& rot : Rotations)
+	{
+		auto file = Settings.LearnedIds.find(rot.File);
+		if (file == Settings.LearnedIds.end()) { continue; }
+		for (rc::Skill& skill : rot.Skills)
+		{
+			auto ids = file->second.find(skill.Key);
+			if (ids == file->second.end()) { continue; }
+			for (uint32_t id : ids->second)
+			{
+				if (std::find(skill.Ids.begin(), skill.Ids.end(), id) == skill.Ids.end()) { skill.Ids.push_back(id); }
+			}
+		}
+	}
+	SlotEvidence.clear();
 	ReselectRotation = true;
 }
 
@@ -800,10 +867,90 @@ static void PushLog(const char* aSource, const char* aKind, uint32_t aId, const 
 	if (EventLog.size() > 300) { EventLog.pop_front(); }
 }
 
+static bool IsUtilitySlot(const std::string& aSlot)
+{
+	return aSlot == "util1" || aSlot == "util2" || aSlot == "util3";
+}
+
+// Caller must hold Mutex. Moves a utility skill to the slot the player really has it in; whatever the rotation
+// had in that slot takes the old one.
+static void RemapSlotLocked(rc::Rotation& aRot, rc::Skill& aSkill, const std::string& aSlot)
+{
+	std::string old = aSkill.Slot;
+	for (rc::Skill& other : aRot.Skills)
+	{
+		if (&other != &aSkill && other.Slot == aSlot)
+		{
+			other.Slot = old;
+			Settings.SlotOverride[aRot.File][other.Key] = old;
+		}
+	}
+	aSkill.Slot = aSlot;
+	Settings.SlotOverride[aRot.File][aSkill.Key] = aSlot;
+	SlotEvidence.clear();
+	MarkDirty();
+
+	const char* key = KeyLabelForSlot(aSlot);
+	PendingAlert = "Rotation Coach: " + aSkill.Name + " is on your " + (aSlot == "util1" ? "1st" : aSlot == "util2" ? "2nd" : "3rd") +
+				   " utility slot" + (key[0] ? std::string(" [") + key + "]" : "") + ". Updated.";
+}
+
+// Caller must hold Mutex. Adds evidence that aSkill sits in aSlot; enough of it moves the skill there.
+static void NoteSlotEvidenceLocked(int aSkill, const std::string& aSlot, int aWeight)
+{
+	if (!Settings.AutoSlots || ActiveRotation < 0 || (size_t)ActiveRotation >= Rotations.size()) { return; }
+	rc::Rotation& rot = Rotations[ActiveRotation];
+	if (aSkill < 0 || (size_t)aSkill >= rot.Skills.size()) { return; }
+	rc::Skill& skill = rot.Skills[aSkill];
+	if (!IsUtilitySlot(skill.Slot) || !IsUtilitySlot(aSlot)) { return; }
+	if (skill.Slot == aSlot) { SlotEvidence.erase(skill.Key); return; } // confirmed where it is
+	int& score = SlotEvidence[skill.Key][aSlot];
+	score += aWeight;
+	if (score >= 3) { RemapSlotLocked(rot, skill, aSlot); }
+}
+
 static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, const char* aName, bool aIsBuff)
 {
 	std::lock_guard<std::mutex> lock(Mutex);
 	uint64_t now = Now();
+
+	if (ActiveRotation >= 0 && (size_t)ActiveRotation < Rotations.size() && aId && aId != rc::ID_WEAPON_SWAP)
+	{
+		rc::Rotation& mine = Rotations[ActiveRotation];
+
+		// An event the addon has no ID for, but whose name is exactly one of the rotation's skills, is that skill
+		// under another ID (buff applications and later hits often are). Remember it.
+		if (!Engine.IsKnownId(aId) && aName && aName[0])
+		{
+			for (size_t i = 0; i < mine.Skills.size(); i++)
+			{
+				if (_stricmp(mine.Skills[i].Name.c_str(), aName) != 0) { continue; }
+				mine.Skills[i].Ids.push_back(aId);
+				Engine.AddId((int)i, aId);
+				Settings.LearnedIds[mine.File][mine.Skills[i].Key].push_back(aId);
+				MarkDirty();
+			}
+		}
+
+		// Which utility key did the player press just before this skill went off? That is the slot it is in.
+		if (const std::vector<int>* skills = Engine.SkillsForId(aId))
+		{
+			int      pressed   = -1;
+			uint64_t pressedAt = 0;
+			for (int i = 0; i < kSlotCount; i++)
+			{
+				if (IsUtilitySlot(kSlots[i]) && LastSlotPress[i] > pressedAt) { pressed = i; pressedAt = LastSlotPress[i]; }
+			}
+			if (pressed >= 0 && now - pressedAt < 600)
+			{
+				std::vector<int> copy = *skills; // a remap may touch the rotation
+				for (int skill : copy)
+				{
+					if ((size_t)skill < mine.Skills.size() && IsUtilitySlot(mine.Skills[skill].Slot)) { NoteSlotEvidenceLocked(skill, kSlots[pressed], 2); }
+				}
+			}
+		}
+	}
 
 	// A cast that starts right after the key for an expected skill, with an ID no rotation skill has,
 	// is probably that skill under another ID. Collect it as a suggestion for the player to confirm.
@@ -1026,6 +1173,22 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		std::lock_guard<std::mutex> lock(Mutex);
 		uint64_t now = Now();
 		// remember which skill this key was meant for, before the press moves the rotation on
+		LastSlotPress[i] = now;
+
+		// The rotation wants a utility skill now, and the player presses a different utility key that nothing in the
+		// rotation is waiting for: weaker evidence that the wanted skill is in that slot (it adds up over repeats).
+		if (IsUtilitySlot(kSlots[i]) && Engine.ExpectedSkillForSlot(kSlots[i]) < 0)
+		{
+			int candidate = -1, candidates = 0;
+			for (int u = 0; u < kSlotCount; u++)
+			{
+				if (u == i || !IsUtilitySlot(kSlots[u])) { continue; }
+				int wanted = Engine.ExpectedSkillForSlot(kSlots[u]);
+				if (wanted >= 0 && now - LastSlotPress[u] > 3000) { candidate = wanted; candidates++; }
+			}
+			if (candidates == 1) { NoteSlotEvidenceLocked(candidate, kSlots[i], 1); }
+		}
+
 		int expected = Engine.ExpectedSkillForSlot(kSlots[i]);
 		if (expected >= 0) { PendingKeySkill = expected; PendingKeyAt = now; }
 
@@ -1903,6 +2066,15 @@ static void AddonRender()
 	RenderSequenceWindow();
 	if (Settings.ScreenFlash && LowHealthNow && NexusLink && NexusLink->IsGameplay) { DrawScreenFlash(now); }
 
+	{
+		std::string alert;
+		{
+			std::lock_guard<std::mutex> lock(Mutex);
+			alert.swap(PendingAlert);
+		}
+		if (!alert.empty() && APIDefs) { APIDefs->GUI_SendAlert(alert.c_str()); Log(LOGL_INFO, alert); }
+	}
+
 	RenderLogWindow();
 
 	if (!Settings.Enabled || !NexusLink || !NexusLink->IsGameplay) { return; }
@@ -2036,6 +2208,63 @@ static void OptionsKeys(bool& aChanged)
 	{
 		ImGui::TextDisabled("%s: %s", Settings.AutoKeys ? "Read from" : "Last read from", KeySource.c_str());
 		ImGui::TextDisabled("Changed a key in game? Export again (Options > Control Options > Export), then 'Read keys now'.");
+	}
+
+	// --- which utility slot each utility skill of this build sits in on the player's bar
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (ActiveRotation >= 0 && (size_t)ActiveRotation < Rotations.size())
+		{
+			rc::Rotation& rot = Rotations[ActiveRotation];
+			static const char* const utilSlots[3] = { "util1", "util2", "util3" };
+			bool any = false;
+			for (rc::Skill& skill : rot.Skills)
+			{
+				int current = -1;
+				for (int u = 0; u < 3; u++) { if (skill.Slot == utilSlots[u]) { current = u; } }
+				if (current < 0) { continue; }
+				if (!any)
+				{
+					ImGui::Spacing();
+					ImGui::Separator();
+					ImGui::TextUnformatted("Where this build's utility skills are on your bar");
+					if (ImGui::Checkbox("Work it out from the keys I press", &Settings.AutoSlots)) { aChanged = true; }
+					HelpMarker("The game does not tell addons what is on your skill bar. The addon watches which utility key you press when\na utility skill goes off (or is due), and moves the skill to that slot after it has seen it a couple of times.\nYou can also set it by hand here.");
+					any = true;
+				}
+				std::string labels[3];
+				for (int u = 0; u < 3; u++)
+				{
+					const char* key = KeyLabelForSlot(utilSlots[u]);
+					labels[u] = std::string(u == 0 ? "1st" : u == 1 ? "2nd" : "3rd") + " utility slot" + (key[0] ? std::string("  [") + key + "]" : "");
+				}
+				ImGui::PushID(skill.Key.c_str());
+				ImGui::PushItemWidth(190.0f);
+				if (ImGui::BeginCombo(skill.Name.c_str(), labels[current].c_str()))
+				{
+					for (int u = 0; u < 3; u++)
+					{
+						if (!ImGui::Selectable(labels[u].c_str(), u == current) || u == current) { continue; }
+						// whatever was in the chosen slot takes this skill's old one, so no two share a slot
+						for (rc::Skill& other : rot.Skills)
+						{
+							if (&other != &skill && other.Slot == utilSlots[u])
+							{
+								other.Slot = utilSlots[current];
+								Settings.SlotOverride[rot.File][other.Key] = other.Slot;
+							}
+						}
+						skill.Slot = utilSlots[u];
+						Settings.SlotOverride[rot.File][skill.Key] = skill.Slot;
+						aChanged = true;
+					}
+					ImGui::EndCombo();
+				}
+				ImGui::PopItemWidth();
+				ImGui::PopID();
+			}
+			if (any) { ImGui::Separator(); }
+		}
 	}
 
 	ImGui::Spacing();

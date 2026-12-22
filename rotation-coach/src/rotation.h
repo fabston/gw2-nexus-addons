@@ -138,6 +138,14 @@ namespace rc
 		std::vector<int>  NeverDetected() const;
 
 		bool IsKnownId(uint32_t aSkillId) const { return IdToSkills.count(aSkillId) != 0; }
+		// Skills an event ID stands for, or nullptr.
+		const std::vector<int>* SkillsForId(uint32_t aSkillId) const
+		{
+			auto it = IdToSkills.find(aSkillId);
+			return it == IdToSkills.end() ? nullptr : &it->second;
+		}
+		// Makes another event ID count as this skill (learned while playing).
+		void AddId(int aSkill, uint32_t aSkillId) { IdToSkills[aSkillId].push_back(aSkill); }
 		// The skill the rotation currently wants on this key slot (-1 if none), for learning new skill IDs.
 		int  ExpectedSkillForSlot(const std::string& aSlot) const;
 

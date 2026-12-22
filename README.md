@@ -29,6 +29,9 @@ It only displays information. It never presses keys or sends input to the game.
   The addon reads the newest export when it loads; **Read keys now** in the options re-reads it. You can also type keys by hand.
 - The first pass through the rotation is GuildJen's four-line example exactly. After that it repeats, with the elite,
   Greatsword 5 and Forge 3 marked `?` because they are not always ready or needed.
+- **Utility slots are worked out from your key presses.** The game does not tell addons which utility skill is in which slot,
+  so the addon watches which utility key you press when a utility skill goes off or is due, and after a couple of times
+  moves the skill to that slot (a message says so). The Skill keys tab shows the result and lets you set it by hand.
 - **Smart help** (options tab):
   - Cooldowns are estimated from when you cast. A step whose skill is still recharging is skipped (toggle in Smart help), and tiles show a countdown.
   - When your target dies the rotation restarts at once, on the weapon you are holding, without the skills still recharging.
