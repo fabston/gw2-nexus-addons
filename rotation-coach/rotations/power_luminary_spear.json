@@ -54,6 +54,7 @@
     "forge4b": { "name": "Lucent Thrust", "slot": "w4", "set": "forge", "cast": 0.5, "group": "sword", "ids": [ 77366 ], "dedupe_ms": 2000, "icon": "1967D3BD670E976B0B554AAE3C0E070E0BF672D8/3680150.png" },
     "forge5a": { "name": "Radiant Bulwark", "slot": "w5", "set": "forge", "cast": 0.5, "dyn_cd": 25, "group": "shield", "ids": [ 77197 ], "icon": "06735858B4DE086359A7DB1D4B2B650F97D7DD03/3680144.png" },
     "forge5b": { "name": "Brilliant Slam", "slot": "w5", "set": "forge", "cast": 0.5, "group": "shield", "ids": [ 76978 ], "icon": "BAD4D149039913DCF7FA724D4BFE9C9EB17E68D5/3680145.png" },
+    "forge1": { "name": "Glaring Burst", "slot": "w1", "set": "forge", "cast": 0.5, "dedupe_ms": 300, "ids": [ 76572, 76950, 76982, 77058, 78674, 78730 ], "icon": "7E68406FAAC4FFF878CDD307B257C9D6AECE2935/3680152.png" },
     "enter": { "name": "Enter Radiant Forge", "slot": "f4", "set": "forge", "cast": 0.1, "to": "forge_long", "cd": 10, "cd_from": "exit", "cd_short": 5, "ids": [ 77073 ], "detect": "both", "icon": "C64AE4AF57E83451F763B80C125410773909730A/3680147.png" },
     "exit": { "name": "Exit Radiant Forge", "slot": "f4", "set": "forge", "cast": 0.1, "to": "weapon", "ids": [ 76616 ], "detect": "both", "icon": "72EAE7EF5A1F5CBBD815618094F40A3D01A2FB11/3680146.png" },
     "swap": { "name": "Weapon Swap", "slot": "swap", "set": "swap", "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": [ "weapon_swap" ], "detect": "both", "icon": "" },
@@ -68,8 +69,7 @@
     "spear2": { "name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "charges": 2, "charge_cd": 8, "use_gap": 2, "ids": [ 72940 ], "icon": "E1207948233A0CAC25B25F4B1240773719CC6838/3379125.png" },
     "spear3": { "name": "Gleaming Disc", "slot": "w3", "set": "spear", "cast": 0.75, "dyn_cd": 12, "dedupe_ms": 1500, "ids": [ 72978 ], "icon": "0A7A6902DC73F1C8A50907DAAE080A3CA40BC44F/3379127.png" },
     "spear4": { "name": "Solar Storm", "slot": "w4", "set": "spear", "cast": 0.75, "dyn_cd": 15, "dedupe_ms": 4000, "ids": [ 73094 ], "icon": "D026ABCF610D6E9615A2F7BDB8716EAFB99AAAFB/3379128.png" },
-    "spear5": { "name": "Symbol of Luminance", "slot": "w5", "set": "spear", "cast": 0.5, "dyn_cd": 20, "dedupe_ms": 6000, "ids": [ 73132 ], "icon": "0E1E2D69CBC3C0E36217506C6CCB710138035373/3379129.png" },
-    "forge1": { "name": "Glaring Burst", "slot": "w1", "set": "forge", "cast": 0.5, "dedupe_ms": 300, "ids": [ 76572, 76950, 76982, 77058, 78674, 78730 ], "icon": "7E68406FAAC4FFF878CDD307B257C9D6AECE2935/3680152.png" }
+    "spear5": { "name": "Symbol of Luminance", "slot": "w5", "set": "spear", "cast": 0.5, "dyn_cd": 20, "dedupe_ms": 6000, "ids": [ 73132 ], "icon": "0E1E2D69CBC3C0E36217506C6CCB710138035373/3379129.png" }
   },
   "dynamic": {
     "start": "prefight",
@@ -99,7 +99,7 @@
           { "skill": "daring" },
           { "skill": "forge3", "with": [ "piercing" ] },
           { "skill": "forge2a" },
-          { "skill": "forge2b" },
+          { "skill": "forge2b", "after": "forge2a", "within": 8 },
           { "skill": "exit" }
         ]
       },
@@ -138,7 +138,7 @@
         "ordered": true,
         "priority": [
           { "skill": "forge2a" },
-          { "skill": "forge2b" },
+          { "skill": "forge2b", "after": "forge2a", "within": 8 },
           { "skill": "forge1", "note": "Only hits with the hammer out: all five before the Staff" },
           { "skill": "forge1" },
           { "skill": "forge1" },
@@ -147,9 +147,9 @@
           { "skill": "forge3", "with": [ "piercing" ], "note": "Symbol first, so the next skills combo" },
           { "skill": "daring" },
           { "skill": "forge4a" },
-          { "skill": "forge4b" },
+          { "skill": "forge4b", "after": "forge4a", "within": 8 },
           { "skill": "forge2a" },
-          { "skill": "forge2b", "note": "Always leave on the hammer" },
+          { "skill": "forge2b", "after": "forge2a", "within": 8, "note": "Always leave on the hammer" },
           { "skill": "exit" }
         ]
       }

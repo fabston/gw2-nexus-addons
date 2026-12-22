@@ -320,6 +320,8 @@ namespace rc
 		Mis = Mistake{};
 		CurWeapon.clear();
 		D.Used.assign(count, false);
+		D.Declined.assign(count, false);
+		PassedOver.assign(count, 0);
 		Plan.clear();
 		PrevStep = Step{};
 		Reset();
@@ -456,6 +458,7 @@ namespace rc
 				}
 				LastCast[skill] = aNowMs;
 				Unseen[skill]   = 0;
+				PassedOver[skill] = 0;
 				if (Rot->Skills[skill].Charges > 1)
 				{
 					CastTimes[skill].push_back(aNowMs);
@@ -474,11 +477,25 @@ namespace rc
 	{
 		D.State  = Rot->DynStart;
 		D.Weapon = !Rot->DynStartWeapon.empty() ? Rot->DynStartWeapon : Rot->DynStart;
+		// starting in a kit (the Forge before the pull): come out onto the weapon actually in hand, if that is known
+		if (!IsWeaponSet(D.State) && IsWeaponSet(CurWeapon) && Rot->Dyn.count(CurWeapon)) { D.Weapon = CurWeapon; }
 		D.Since  = aNowMs;
 		D.Order  = 0;
 		D.Hold   = 0;
+		D.Moved  = 0;
 		D.Groups.clear();
 		std::fill(D.Used.begin(), D.Used.end(), false);
+		std::fill(D.Declined.begin(), D.Declined.end(), false);
+		std::fill(PassedOver.begin(), PassedOver.end(), 0);
+	}
+
+	// The skill was what the overlay asked for, and the player cast something else. Twice in one visit to a stance
+	// means they do not want it now: stop offering it until the stance changes, so it cannot block what follows.
+	void Engine::NotePassedOver(int aSkill)
+	{
+		if (aSkill < 0 || (size_t)aSkill >= PassedOver.size() || !Rot->Skills[aSkill].To.empty()) { return; }
+		for (const auto& state : Rot->Dyn) { if (state.second.Filler == aSkill) { return; } }
+		if (++PassedOver[aSkill] >= 2) { D.Declined[aSkill] = true; }
 	}
 
 	// What stance a cast leaves the player in.
@@ -525,9 +542,11 @@ namespace rc
 		{
 			aCtx.State = next;
 			std::fill(aCtx.Used.begin(), aCtx.Used.end(), false);
+			std::fill(aCtx.Declined.begin(), aCtx.Declined.end(), false);
 			aCtx.Groups.clear();
 			aCtx.Since = aTimeMs;
 			aCtx.Order = 0;
+			if (!to.empty()) { aCtx.Moved = aTimeMs; }
 			// leaving a kit onto the weapon named in weave_hold: hold the aura-granting instants for now
 			if (to == "weapon" && !Rot->DynHoldStance.empty() && next == Rot->DynHoldStance) { aCtx.Hold = aTimeMs; }
 		}
@@ -564,6 +583,7 @@ namespace rc
 			auto allowed = [&](const DynEntry& aEntry)
 			{
 				if ((stance.PerVisit || aEntry.Once) && used[aEntry.Skill]) { return false; }
+				if (ctx.Declined[aEntry.Skill] && !aEntry.Chain) { return false; }
 				if (aEntry.NeedsRecent >= 0)
 				{
 					uint64_t before = last[aEntry.NeedsRecent];
@@ -682,6 +702,17 @@ namespace rc
 		}
 	}
 
+	void Engine::OnSwapOutOfCombat(uint64_t aNowMs)
+	{
+		if (!Rot || Rot->Weapons.size() != 2) { return; }
+		std::string held = IsWeaponSet(CurWeapon) ? CurWeapon : (IsDynamic() && IsWeaponSet(D.Weapon) ? D.Weapon : Rot->Weapons[0]);
+		CurWeapon = held == Rot->Weapons[0] ? Rot->Weapons[1] : Rot->Weapons[0];
+		if (!IsDynamic() || !Rot->Dyn.count(CurWeapon)) { return; }
+		if (IsWeaponSet(D.State)) { D.State = CurWeapon; D.Since = aNowMs; D.Order = 0; }
+		D.Weapon = CurWeapon;
+		Replan(aNowMs);
+	}
+
 	void Engine::OnKill(uint64_t aNowMs)
 	{
 		if (!Rot) { return; }
@@ -783,6 +814,8 @@ namespace rc
 			// A new target keeps the stance the player is in; the end of a fight goes back to the starting one.
 			if (aFromTop || !Rot->Dyn.count(D.State)) { DynStartOver(aNowMs); }
 			std::fill(D.Used.begin(), D.Used.end(), false);
+			std::fill(D.Declined.begin(), D.Declined.end(), false);
+			std::fill(PassedOver.begin(), PassedOver.end(), 0);
 			PrevPos = -1;
 			LastAdvance = aNowMs;
 			LastStatAdvance = 0;
@@ -1030,6 +1063,11 @@ namespace rc
 
 			LastAccept[step->Skill] = aNowMs;
 			Step done = *step;
+			if (IsDynamic() && offset > 0)
+			{
+				const Step* head = StepAt(Pos);
+				if (head && Remaining(head->Skill, aNowMs) <= 0.5f) { NotePassedOver(head->Skill); }
+			}
 			RecordAdvance(Pos, Pos + offset, aNowMs);
 			AdvanceTo(Pos + offset + 1, aNowMs);
 			AfterAdvance(done, aNowMs);
@@ -1040,9 +1078,27 @@ namespace rc
 		// ready may have changed, so plan again around it.
 		if (IsDynamic() && !fresh.empty())
 		{
+			// Right after a swap or entering / leaving a kit, a skill of the stance just left can still land (a thrown
+			// spear, a projectile). That is not the player going back.
+			bool justMoved = D.Moved && aNowMs >= D.Moved && aNowMs - D.Moved < 2500;
+			{
+				// something else was cast while the suggestion sat there ready
+				const Step* head = StepAt(Pos);
+				bool realSkill = false;
+				for (int skill : fresh) { realSkill |= Rot->Skills[skill].Set != "instant" && Rot->Skills[skill].DetectMode != Detect::Key; }
+				if (head && realSkill && Remaining(head->Skill, aNowMs) <= 0.5f) { NotePassedOver(head->Skill); }
+			}
+			auto stanceNow = Rot->Dyn.find(D.State);
 			for (int skill : fresh)
 			{
-				if (Rot->Skills[skill].DetectMode != Detect::Key && (Rot->Dyn.count(Rot->Skills[skill].Set) || !Rot->Skills[skill].To.empty()))
+				bool belongs = stanceNow != Rot->Dyn.end() && stanceNow->second.Filler == skill;
+				for (size_t k = 0; !belongs && stanceNow != Rot->Dyn.end() && k < stanceNow->second.Priority.size(); k++)
+				{
+					belongs = stanceNow->second.Priority[k].Skill == skill;
+				}
+				if (justMoved && !belongs && Rot->Skills[skill].To.empty()) { continue; }
+				if (Rot->Skills[skill].DetectMode != Detect::Key &&
+					(Rot->Dyn.count(Rot->Skills[skill].Set) || Rot->DynSetStance.count(Rot->Skills[skill].Set) || !Rot->Skills[skill].To.empty()))
 				{
 					DynTransition(skill, std::string(), D, aNowMs);
 				}

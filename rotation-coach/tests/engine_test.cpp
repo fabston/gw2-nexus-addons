@@ -428,7 +428,7 @@ int main(int argc, char** argv)
 		CHECK(b.OnKey("f2", n += 300) == rc::Match::Instant);
 	}
 
-	// --- dynamic mode: priorities and what is ready decide the next step ------------------------------
+	// --- dynamic mode on the greatsword / hammer build ----------------------------------------------
 	{
 		auto planned = [&](const rc::Engine& aEngine, size_t aCount)
 		{
@@ -441,6 +441,7 @@ int main(int argc, char** argv)
 			}
 			return out;
 		};
+		auto show = [&](const char* aTag, const rc::Engine& aEngine) { printf("%-30s [%s] %s\n", aTag, aEngine.DynamicState().c_str(), planned(aEngine, 12).c_str()); };
 
 		rc::Engine d;
 		d.DynamicWanted = true;
@@ -449,64 +450,99 @@ int main(int argc, char** argv)
 		uint64_t n = 20000000;
 		d.SmartRestart(n, true);
 
-		// A fresh fight: symbol, Whirling Wrath, Leap through the symbol (benchmark order), the long cooldowns, the Forge.
-		std::string opening = planned(d, 10);
-		if (opening != "gs4 gs2 gs3 gs5 daring enter forge3 forge4a forge4b forge2a") { printf("plan: %s\n", opening.c_str()); }
-		CHECK(opening == "gs4 gs2 gs3 gs5 daring enter forge3 forge4a forge4b forge2a");
-
-		CHECK(d.OnCombat(9146, n += 500) == rc::Match::Advanced);    // Symbol of Resolution
-		CHECK(Current(d).Key == "gs2");
-		CHECK(d.OnCombat(9080, n += 1000) == rc::Match::Advanced);   // Leap of Faith first anyway: accepted, one step ahead
+		// At rest: enter the Forge before the pull. A player who just starts on greatsword is followed instead.
+		CHECK(d.DynamicState() == "prefight");
+		CHECK(Current(d).Key == "enter");
+		show("hammer build, at rest", d);
+		CHECK(d.OnCombat(9146, n += 500) == rc::Match::Advanced);    // Symbol of Resolution: started on greatsword
+		CHECK(d.DynamicState() == "gs");
+		CHECK(planned(d, 5) == "gs2 gs3 gs5 daring enter");
+		CHECK(d.OnCombat(9080, n += 1000) == rc::Match::Advanced);   // Leap of Faith first: accepted, one step ahead
 		CHECK(d.OnCombat(9081, n += 1000) == rc::Match::Advanced);   // Whirling Wrath
 		CHECK(Current(d).Key == "gs5");
 		CHECK(d.StepAt(d.PreviousPosition()) && rot.Skills[d.StepAt(d.PreviousPosition())->Skill].Key == "gs2");
-		CHECK(d.OnKey("util3", n += 200) == rc::Match::Instant);     // Effulgent Stance still ticks on the finished step
 
-		// The player skips the elite and Greatsword 5 and goes straight into the Forge.
+		// The Enter Forge tile carries the detonator: Piercing Stance.
+		{
+			bool found = false;
+			for (size_t i = 0; i < 6 && !found; i++)
+			{
+				const rc::Step* st = d.StepAt(d.Position() + i);
+				if (!st || rot.Skills[st->Skill].Key != "enter") { continue; }
+				for (int w : st->With) { found |= rot.Skills[w].Key == "piercing"; }
+			}
+			CHECK(found);
+		}
+
+		// The player skips the elite and Greatsword 5 and goes straight into the Forge: hammer first, Glaring Burst
+		// while the Staff and Blade are still to come, then those, then the hammer again, and out.
 		CHECK(d.OnKey("f4", n += 1500) == rc::Match::Advanced);
 		CHECK(d.DynamicState() == "forge");
-		CHECK(planned(d, 6) == "forge3 forge4a forge4b forge2a forge2b exit");
-
-		// Forge skills out of order: Dazzling Hammer first. Its second half must come next, before anything else
-		// (pressing another Forge weapon would lose it); then the rest.
-		CHECK(d.OnCombat(77339, n += 800) == rc::Match::Advanced);
-		CHECK(planned(d, 5) == "forge2b forge3 forge4a forge4b exit");
+		show("long forge visit", d);
+		CHECK(planned(d, 3) == "forge2a forge2b forge1");
+		CHECK(d.OnCombat(77339, n += 800) == rc::Match::Advanced);   // Dazzling Hammer
+		CHECK(Current(d).Key == "forge2b");
+		CHECK(d.OnCombat(76910, n += 500) == rc::Match::Advanced);   // Shining Spin
+		for (int i = 0; i < 6; i++) { CHECK(d.OnCombat(76950, n += 500) == rc::Match::Advanced); } // Glaring Burst x6
+		CHECK(Current(d).Key == "forge3");
 		CHECK(d.OnCombat(76708, n += 800) == rc::Match::Advanced);   // Luminous Staff
 		CHECK(d.OnCombat(76924, n += 800) == rc::Match::Advanced);   // Gleaming Blade
-		CHECK(d.OnCombat(77366, n += 700) == rc::Match::Advanced);   // Lucent Thrust
-		CHECK(d.OnCombat(76910, n += 800) == rc::Match::Advanced);   // Shining Spin
+		CHECK(Current(d).Key == "forge4b");
+		CHECK(d.OnCombat(77366, n += 600) == rc::Match::Advanced);   // Lucent Thrust
+		CHECK(Current(d).Key == "forge2a");                          // close on the hammer
+		CHECK(d.OnCombat(77339, n += 1500) == rc::Match::Advanced);
+		CHECK(d.OnCombat(76910, n += 500) == rc::Match::Advanced);
 		CHECK(Current(d).Key == "exit");
-		CHECK(d.OnKey("f4", n += 600) == rc::Match::Advanced);       // leave
+		CHECK(d.OnKey("f4", n += 600) == rc::Match::Advanced);
 		CHECK(d.DynamicState() == "gs");
+		show("back from the forge", d);
 
-		// Back on Greatsword about 8.5s after the first casts, with Zealous Blade's shorter recharges everything
-		// quick is ready again; after it comes the swap, because the Forge is done on this weapon.
-		printf("dynamic, back from the forge: %s\n", planned(d, 6).c_str());
-		CHECK(planned(d, 4) == "gs4 gs2 gs3 swap"); // the quick skills, then swap: the Forge is done on this weapon
+		// Back on greatsword: what is ready, including the two long cooldowns never used, then the swap.
+		CHECK(planned(d, 6) == "gs4 gs2 gs3 gs5 daring swap");
 
-		// Weapon swap by key, pressed before the overlay asks for it: believed anyway, there is no game event for it.
-		CHECK(Current(d).Key != "swap");
+		// The player never presses Greatsword 5 or the elite. After being passed over twice they stop being
+		// suggested, so they cannot keep the swap from coming up.
+		d.OnCombat(9146, n += 600); d.OnCombat(9081, n += 600); d.OnCombat(9080, n += 900);
+		CHECK(Current(d).Key == "gs5");
+		d.OnCombat(9137, n += 700);                                  // auto attacks instead
+		d.OnCombat(9137, n += 700);
+		CHECK(Current(d).Key != "gs5");
+		d.OnCombat(9137, n += 700);
+		d.OnCombat(9137, n += 700);
+		show("gs5 and elite passed over", d);
+		CHECK(Current(d).Key == "swap");
+
+		// Weapon swap moves to the Hammer priorities; Banish resets Mighty Blow.
 		CHECK(d.OnKey("swap", n += 300) == rc::Match::Advanced);
 		CHECK(d.DynamicState() == "hammer");
 		CHECK(Current(d).Key == "ham2");
-		CHECK(d.OnCombat(9194, n += 600) == rc::Match::Advanced);    // Mighty Blow
+		CHECK(d.OnCombat(9194, n += 600) == rc::Match::Advanced);
 		CHECK(Current(d).Key == "ham4");
-		CHECK(d.OnCombat(9124, n += 800) == rc::Match::Advanced);    // Banish resets Mighty Blow
+		CHECK(d.OnCombat(9124, n += 800) == rc::Match::Advanced);
 		CHECK(Current(d).Key == "ham2");
 		CHECK(d.OnCombat(9194, n += 700) == rc::Match::Advanced);
 		CHECK(Current(d).Key == "ham3");
-		CHECK(d.OnCombat(9260, n += 800) == rc::Match::Advanced);    // Zealot's Embrace
-		std::string hammer = planned(d, 5);
-		printf("dynamic, hammer after its skills: %s\n", hammer.c_str());
+		CHECK(d.OnCombat(9260, n += 800) == rc::Match::Advanced);
+		show("hammer after its skills", d);
 
-		// An auto attack while waiting is not a mistake and does not derail the plan.
-		d.OnCombat(9159, n += 600);
-		CHECK(d.StepAt(d.Position()) != nullptr);
+		// Into the Forge again from the hammer: it always opens on the hammer.
+		for (int i = 0; i < 8 && Current(d).Key != "enter"; i++) { d.OnCombat(9159, n += 700); }
+		CHECK(Current(d).Key == "enter");
+		CHECK(d.OnKey("f4", n += 300) == rc::Match::Advanced);
+		CHECK(planned(d, 2) == "forge2a forge2b");
 
-		// End of the fight: back to the starting stance.
+		// A Forge skill that will not be back within three seconds is passed over in the visit's sequence: with the
+		// Staff just used, the bursts (which wait for the Staff) and the Staff itself drop out.
+		d.OnCombat(77339, n += 500); d.OnCombat(76910, n += 500);
+		d.OnCombat(76708, n += 500);                                 // Luminous Staff straight away
+		CHECK(planned(d, 2) == "forge4a forge4b");
+		d.OnCombat(76924, n += 800); d.OnCombat(77366, n += 600);
+		show("staff and blade used early", d);
+		CHECK(Current(d).Key == "forge2a" || Current(d).Key == "exit"); // hammer again if it is nearly back, else out
+
+		// End of the fight: back to the start.
 		d.SmartRestart(n += 60000, true);
-		CHECK(d.DynamicState() == "gs");
-		CHECK(Current(d).Key == "gs4");
+		CHECK(d.DynamicState() == "prefight");
 		CHECK(d.PreviousPosition() == -1);
 
 		// With the fixed list selected instead, the same rotation still follows the opener.
@@ -658,6 +694,40 @@ int main(int argc, char** argv)
 			CHECK(g.DynamicState() == "gs");
 			g.OnKey("f4", m += 400);
 			CHECK(g.DynamicState() == "forge_short");
+		}
+
+		// From a play log: Solar Storm is thrown, weapon swap is pressed, and the storm lands half a second later.
+		// The player is on greatsword, not back on spear.
+		{
+			rc::Engine w;
+			w.DynamicWanted = true;
+			w.SetRotation(&spear);
+			uint64_t m = 90000000;
+			w.SmartRestart(m, true);
+			w.OnCombat(72978, m += 500);                             // spear
+			CHECK(w.DynamicState() == "spear");
+			w.OnKey("swap", m += 3000);
+			CHECK(w.DynamicState() == "gs");
+			w.OnCombat(73094, m += 500);                             // Solar Storm lands
+			CHECK(w.DynamicState() == "gs");
+			CHECK(spear.Skills[w.StepAt(w.Position())->Skill].Key == "gs4");
+
+			// ... and the next fight starts from the weapon in hand: out of the pre-pull Forge onto greatsword.
+			w.SmartRestart(m += 30000, true);
+			CHECK(w.DynamicState() == "prefight");
+			w.OnKey("f4", m += 1000);
+			w.OnCombat(77339, m += 800); w.OnCombat(76910, m += 500);
+			w.OnKey("f4", m += 800);
+			CHECK(w.DynamicState() == "gs");
+
+			// swapping back to spear before a pull is followed too
+			w.SmartRestart(m += 30000, true);
+			w.OnSwapOutOfCombat(m += 1000);
+			CHECK(w.CurrentWeapon() == "spear");
+			w.OnKey("f4", m += 1000);
+			w.OnCombat(77339, m += 800); w.OnCombat(76910, m += 500);
+			w.OnKey("f4", m += 800);
+			CHECK(w.DynamicState() == "spear");
 		}
 
 		// The Enter Forge tile on greatsword carries the detonator: Piercing Stance, or F3 when it has no charge.

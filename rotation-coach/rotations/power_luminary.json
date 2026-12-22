@@ -61,6 +61,7 @@
     "forge5a":   { "name": "Radiant Bulwark",      "slot": "w5",    "set": "forge",  "cast": 0.5, "dyn_cd": 25, "group": "shield", "ids": [77197], "icon": "06735858B4DE086359A7DB1D4B2B650F97D7DD03/3680144.png" },
     "forge5b":   { "name": "Brilliant Slam",       "slot": "w5",    "set": "forge",  "cast": 0.5, "group": "shield", "ids": [76978], "icon": "BAD4D149039913DCF7FA724D4BFE9C9EB17E68D5/3680145.png" },
 
+    "forge1":    { "name": "Glaring Burst",        "slot": "w1",    "set": "forge",  "cast": 0.5, "dedupe_ms": 300, "ids": [76572, 76950, 76982, 77058, 78674, 78730], "icon": "7E68406FAAC4FFF878CDD307B257C9D6AECE2935/3680152.png" },
     "enter":     { "name": "Enter Radiant Forge",  "slot": "f4",    "set": "forge",  "cast": 0.1, "to": "forge", "cd": 10, "cd_from": "exit", "cd_short": 5, "ids": [77073], "detect": "both", "icon": "C64AE4AF57E83451F763B80C125410773909730A/3680147.png" },
     "exit":      { "name": "Exit Radiant Forge",   "slot": "f4",    "set": "forge",  "cast": 0.1, "to": "weapon", "ids": [76616], "detect": "both", "icon": "72EAE7EF5A1F5CBBD815618094F40A3D01A2FB11/3680146.png" },
     "swap":      { "name": "Weapon Swap",          "slot": "swap",  "set": "swap",   "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": ["weapon_swap"], "detect": "both", "icon": "" },
@@ -95,23 +96,34 @@
       "Forge skills keep their own recharge between visits ('dyn_cd'), as the benchmark logs show.",
       "Enter Forge recharges from the exit: 10s, or 5s ('cd_short') after a visit that used at most one radiant weapon ('group').",
       "Greatsword recharges include Zealous Blade (-20%). Cast times are the wiki's.",
+      "Brought over from the spear / greatsword benchmark build, by analogy (this weapon set has no benchmark):",
+      "  the Forge opens and closes on the hammer, with Glaring Burst in between while the Staff and Blade are ready;",
+      "  a detonator (Piercing Stance, else F3) on the Enter Forge tile; a pre-fight opener entered before the pull.",
+      "A Forge skill that is recharging is passed over, so a visit with only the hammer ready is a short one.",
       "The flow follows GuildJen: favour Greatsword skills, enter the Forge while weapon swap recharges, leave it,",
       "use quick skills, swap. Greatsword order is the benchmark guides' (Snow Crows, MetaBattle): symbol, Whirling",
       "Wrath, then Leap of Faith through the symbol. Instants: aura-granting ones first, pure detonators last."
     ],
-    "start": "gs",
-    "weave": ["effulgent", "f1", "f2", "piercing", "f3"],
+    "start": "prefight",
+    "start_weapon": "gs",
+    "weave": ["effulgent", "f1", "f2"],
     "states": {
+      "prefight": {
+        "ordered": true,
+        "priority": [
+          { "skill": "enter", "note": "Before the pull: press F1 and F2, then enter the Forge. Or just start on Greatsword." }
+        ]
+      },
       "gs": {
         "filler": "gs1",
         "priority": [
           { "skill": "gs4" },
           { "skill": "gs2", "note": "Stand inside the target so the projectiles hit" },
           { "skill": "gs3", "note": "Leap through the symbol for a light aura" },
-          { "skill": "swap", "after": "exit", "in_stance": true, "within": 60, "note": "Forge done on this weapon: swap" },
           { "skill": "gs5" },
           { "skill": "daring" },
-          { "skill": "enter", "needs_ready": ["forge2a"], "note": "Enter while a symbol is still up" },
+          { "skill": "swap", "after": "exit", "in_stance": true, "within": 60, "note": "Forge done on this weapon: swap" },
+          { "skill": "enter", "needs_ready": ["forge2a"], "with_first": ["piercing", "f3"], "note": "Detonate first: Piercing Stance, or F3" },
           { "skill": "swap", "min_stance_s": 12 }
         ]
       },
@@ -122,17 +134,26 @@
           { "skill": "ham4" },
           { "skill": "ham3" },
           { "skill": "swap", "after": "exit", "in_stance": true, "within": 60, "note": "Forge done on this weapon: swap" },
-          { "skill": "enter", "needs_ready": ["forge2a"] },
+          { "skill": "enter", "needs_ready": ["forge2a"], "with_first": ["piercing", "f3"], "note": "Detonate first: Piercing Stance, or F3" },
           { "skill": "swap", "min_stance_s": 12 }
         ]
       },
       "forge": {
+        "ordered": true,
         "priority": [
-          { "skill": "forge3" },
-          { "skill": "forge4a" },
-          { "skill": "forge4b", "after": "forge4a", "within": 8, "chain": true, "note": "Press 4 again before anything else" },
           { "skill": "forge2a" },
-          { "skill": "forge2b", "after": "forge2a", "within": 8, "chain": true, "note": "Press 2 again, then leave" },
+          { "skill": "forge2b", "after": "forge2a", "within": 8 },
+          { "skill": "forge1", "needs_ready": ["forge3"], "note": "Only hits with the hammer out: all of these before the Staff" },
+          { "skill": "forge1", "needs_ready": ["forge3"] },
+          { "skill": "forge1", "needs_ready": ["forge3"] },
+          { "skill": "forge1", "needs_ready": ["forge3"] },
+          { "skill": "forge1", "needs_ready": ["forge3"] },
+          { "skill": "forge1", "needs_ready": ["forge3"] },
+          { "skill": "forge3", "note": "Symbol first, so the next skills combo" },
+          { "skill": "forge4a" },
+          { "skill": "forge4b", "after": "forge4a", "within": 8 },
+          { "skill": "forge2a" },
+          { "skill": "forge2b", "after": "forge2a", "within": 8, "note": "Always leave on the hammer" },
           { "skill": "exit" }
         ]
       }

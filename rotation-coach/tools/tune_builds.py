@@ -241,7 +241,7 @@ def spear_luminary(base):
                     "priority": [
                         {"skill": "daring"},
                         {"skill": "forge3", "with": ["piercing"]},
-                        {"skill": "forge2a"}, {"skill": "forge2b"},
+                        {"skill": "forge2a"}, {"skill": "forge2b", "after": "forge2a", "within": 8},
                         {"skill": "exit"},
                     ],
                 },
@@ -280,13 +280,13 @@ def spear_luminary(base):
                 "forge_long": {
                     "ordered": True,
                     "priority": [
-                        {"skill": "forge2a"}, {"skill": "forge2b"},
+                        {"skill": "forge2a"}, {"skill": "forge2b", "after": "forge2a", "within": 8},
                         {"skill": "forge1", "note": "Only hits with the hammer out: all five before the Staff"},
                         {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"},
                         {"skill": "forge3", "with": ["piercing"], "note": "Symbol first, so the next skills combo"},
                         {"skill": "daring"},
-                        {"skill": "forge4a"}, {"skill": "forge4b"},
-                        {"skill": "forge2a"}, {"skill": "forge2b", "note": "Always leave on the hammer"},
+                        {"skill": "forge4a"}, {"skill": "forge4b", "after": "forge4a", "within": 8},
+                        {"skill": "forge2a"}, {"skill": "forge2b", "after": "forge2a", "within": 8, "note": "Always leave on the hammer"},
                         {"skill": "exit"},
                     ],
                 },

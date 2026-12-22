@@ -1284,6 +1284,13 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		// skills pressed while running around are not rotation steps).
 		if (!InCombat)
 		{
+			if (strcmp(kSlots[i], "swap") == 0)
+			{
+				// no recharge and no rotation step out of combat, but it changes which weapon the next fight starts on
+				std::lock_guard<std::mutex> lock(Mutex);
+				Engine.OnSwapOutOfCombat(Now());
+				continue;
+			}
 			if (strcmp(kSlots[i], "f4") != 0 || !Settings.KeyAdvance) { continue; }
 			std::lock_guard<std::mutex> lock(Mutex);
 			if (!Engine.IsDynamic()) { continue; }

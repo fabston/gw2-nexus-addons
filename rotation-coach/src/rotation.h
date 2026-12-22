@@ -158,11 +158,13 @@ namespace rc
 		std::string              State;        // stance the player is in
 		std::string              Weapon;       // weapon stance to return to from a kit
 		std::vector<bool>        Used;         // per skill: used during this visit to the stance
+		std::vector<bool>        Declined;     // per skill: passed over twice this visit, so no longer suggested
 		std::vector<std::string> Groups;       // kit weapons used during this visit
 		int                      Visit = 99;   // how many the last finished kit visit used
 		uint64_t                 Since = 0;    // when the current stance was entered
 		size_t                   Order = 0;    // next entry of an ordered stance
 		uint64_t                 Hold  = 0;    // when a weave hold started (0 = none)
+		uint64_t                 Moved = 0;    // when the player last swapped or entered / left a kit on purpose
 	};
 
 	enum class Match
@@ -187,6 +189,8 @@ namespace rc
 		void SmartRestart(uint64_t aNowMs, bool aFromTop = false);
 		// The target died: skills that reset on a kill are ready again.
 		void OnKill(uint64_t aNowMs);
+		// The weapon swap key was pressed out of combat, where swapping has no recharge and no rotation step.
+		void OnSwapOutOfCombat(uint64_t aNowMs);
 		// Moves past optional steps whose skill is still recharging. Returns true if the position changed.
 		bool SettleSkips(uint64_t aNowMs);
 
@@ -259,6 +263,7 @@ namespace rc
 		void  Replan(uint64_t aNowMs);
 		void  DynTransition(int aSkill, const std::string& aTo, DynCtx& aCtx, uint64_t aTimeMs) const;
 		void  DynStartOver(uint64_t aNowMs);
+		void  NotePassedOver(int aSkill);
 		void  AfterAdvance(const Step& aDone, uint64_t aNowMs);
 		void  ExpirePresses(uint64_t aNowMs);
 		void  NoteWeapon(const Step& aDone);
@@ -286,6 +291,7 @@ namespace rc
 		std::vector<uint64_t>                          PendingPress;   // a press still waiting for that report
 		std::vector<int>                               KeyMisses;      // presses in a row that got no report
 		std::vector<int>                               Unseen;       // per skill: times asked for and not done since last cast
+		std::vector<int>                               PassedOver;   // per skill: times it was the suggestion and something else was cast
 		FightStats                                     St;
 		// dynamic mode
 		DynCtx                                         D;
