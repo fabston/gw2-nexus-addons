@@ -23,6 +23,16 @@
         "heal",
         "f2"
       ]
+    },
+    "breakbar": {
+      "text": "BREAK BAR",
+      "skills": [
+        "bane",
+        "gs5",
+        "spear5",
+        "forge2a",
+        "piercing"
+      ]
     }
   },
   "_help": [
@@ -61,6 +71,7 @@
     "exit": { "name": "Exit Radiant Forge", "slot": "f4", "set": "forge", "cast": 0.1, "to": "weapon", "ids": [ 76616 ], "detect": "both", "icon": "72EAE7EF5A1F5CBBD815618094F40A3D01A2FB11/3680146.png" },
     "swap": { "name": "Weapon Swap", "slot": "swap", "set": "swap", "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": [ "weapon_swap" ], "detect": "both", "icon": "" },
     "heal": { "name": "Litany of Wrath", "slot": "heal", "set": "instant", "cd": 20, "ids": [ 21664 ], "detect": "both", "icon": "77077EDEB2AF1F3D4062E6428000F44F77616ADE/699527.png" },
+    "bane": { "name": "Bane Signet", "slot": "util1", "set": "instant", "cast": 0.5, "cd": 20, "ids": [ 9093 ], "detect": "both", "icon": "9FF294A9CC489D4FE8CED934A0C4359964B67443/103638.png" },
     "f1": { "name": "Radiant Justice", "slot": "f1", "set": "instant", "cd": 20, "reset_on_kill": true, "ids": [ 78837 ], "detect": "both", "icon": "4AA777300AE7D0681907353CA69FBAFD7E649253/3713157.png" },
     "f2": { "name": "Radiant Resolve", "slot": "f2", "set": "instant", "cd": 30, "ids": [ 78604, 78514 ], "detect": "both", "icon": "FA9E0C3E1024084F9E0F5505DAD826E242580C58/3713158.png" },
     "f3": { "name": "Radiant Courage", "slot": "f3", "set": "instant", "cd": 45, "ids": [ 78358, 78770 ], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },

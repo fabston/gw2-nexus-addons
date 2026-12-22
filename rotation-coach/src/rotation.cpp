@@ -241,6 +241,18 @@ namespace rc
 			{
 				for (const json& w : root["weapons"]) { Weapons.push_back(w.get<std::string>()); }
 			}
+			if (root.contains("alerts") && root["alerts"].contains("breakbar"))
+			{
+				const json& a = root["alerts"]["breakbar"];
+				Breakbar.Enabled = true;
+				Breakbar.Text    = a.value("text", std::string("BREAK BAR"));
+				for (const json& k : a.value("skills", json::array()))
+				{
+					auto it = index.find(k.get<std::string>());
+					if (it == index.end()) { aError = "alert uses unknown skill '" + k.get<std::string>() + "'"; return false; }
+					Breakbar.Skills.push_back(it->second);
+				}
+			}
 			if (root.contains("alerts") && root["alerts"].contains("low_health"))
 			{
 				const json& a = root["alerts"]["low_health"];

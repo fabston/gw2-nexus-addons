@@ -45,6 +45,9 @@ It only displays information. It never presses keys or sends input to the game.
 - **Alacrity and quickness are read from the game** once a boon event on you has been seen: recharges and predicted
   cast times follow them, so estimates are right both alone and in a group.
 - **A cast the game refuses** (out of range, obstructed; needs RealTime API) is taken back and shown as a short notice.
+- **Break bar prompt** (needs RealTime API): when one of your hits takes points off a defiance bar, the overlay shows the
+  crowd-control skills that are ready for a few seconds.
+- **In a full group inside an instance** (fractals, raids, strikes), alacrity is assumed until boons are read from the game.
 - **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
   in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a
   running health estimate and warns when that is low.

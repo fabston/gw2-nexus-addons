@@ -171,6 +171,9 @@ static uint64_t                  RtCastsRaw = 0;         // cast-start events of
 // The RealTime API mirrors the player's own combat log, so the player is on one side of every event in it.
 // Counting which agent that is finds the player when its announcement was missed (this addon loaded later).
 static std::map<uint32_t, uint32_t> RtAgentSeen;
+static std::map<std::string, uint64_t> RtEventCounts;    // every kind of RealTime API combat event, for the diagnostics
+static uint64_t                  BreakbarAt     = 0;     // last time one of the player's hits damaged a defiance bar
+static float                     RtEnergy       = -1.0f; // last energy value reported (adrenaline and the like), if any
 static uint32_t                  RtAgentEvents  = 0;
 
 // Boons on the player, from ArcDPS's (delayed) feed. Alacrity shortens every recharge, quickness every cast.
@@ -760,6 +763,11 @@ static void WriteDefaultRotation(bool aOverwrite)
 	}
 }
 
+static bool IsUtilitySlot(const std::string& aSlot)
+{
+	return aSlot == "util1" || aSlot == "util2" || aSlot == "util3";
+}
+
 // Caller must hold Mutex.
 static void LoadRotationsLocked()
 {
@@ -804,6 +812,27 @@ static void LoadRotationsLocked()
 		{
 			auto slot = file->second.find(skill.Key);
 			if (slot != file->second.end()) { skill.Slot = slot->second; }
+		}
+	}
+	// A skill the player moved can now share a slot with one that kept its default. The one that was not moved
+	// takes a free utility slot, so every utility skill still has a key of its own.
+	for (rc::Rotation& rot : Rotations)
+	{
+		auto file = Settings.SlotOverride.find(rot.File);
+		if (file == Settings.SlotOverride.end()) { continue; }
+		static const char* const utilSlots[3] = { "util1", "util2", "util3" };
+		for (rc::Skill& skill : rot.Skills)
+		{
+			if (!IsUtilitySlot(skill.Slot) || file->second.count(skill.Key)) { continue; }
+			bool clash = false;
+			for (const rc::Skill& other : rot.Skills) { clash |= &other != &skill && other.Slot == skill.Slot && file->second.count(other.Key); }
+			if (!clash) { continue; }
+			for (const char* candidate : utilSlots)
+			{
+				bool taken = false;
+				for (const rc::Skill& other : rot.Skills) { taken |= &other != &skill && other.Slot == candidate; }
+				if (!taken) { skill.Slot = candidate; break; }
+			}
 		}
 	}
 	// ... and the extra event IDs learned for skills while playing.
@@ -940,11 +969,6 @@ static void PushLog(const char* aSource, const char* aKind, uint32_t aId, const 
 	}
 	EventLog.push_back(LogEntry{ Now(), aSource, aKind, aId, aName ? aName : "", aResult, 1 });
 	if (EventLog.size() > 1500) { EventLog.pop_front(); }
-}
-
-static bool IsUtilitySlot(const std::string& aSlot)
-{
-	return aSlot == "util1" || aSlot == "util2" || aSlot == "util3";
 }
 
 // Caller must hold Mutex. Moves a utility skill to the slot the player really has it in; whatever the rotation
@@ -1324,6 +1348,56 @@ static void OnRtHealth(void* aArgs)
 	if (ev->Health >= 0.0f) { return; }
 	// damage dealt by the player to someone else: that is the current target
 	if (RtSelfId && ev->Base.SourceID == RtSelfId && ev->Base.DestinationID && ev->Base.DestinationID != RtSelfId) { RtTarget = ev->Base.DestinationID; }
+}
+
+// Counts a RealTime API combat event that the addon has no other use for yet, and logs the first few of each
+// kind so a diagnostics paste shows what the game actually sends.
+static void RtCountEvent(const char* aKind, void* aArgs)
+{
+	RTAPI::CombatEvent* ev = (RTAPI::CombatEvent*)aArgs;
+	if (!ev) { return; }
+	std::lock_guard<std::mutex> lock(Mutex);
+	RtNoteAgentsLocked(ev->SourceID, ev->DestinationID);
+	uint64_t count = ++RtEventCounts[aKind];
+	if (count <= 3)
+	{
+		std::string name;
+		auto it = RtSkillNames.find(ev->SkillID);
+		if (it != RtSkillNames.end()) { name = it->second; }
+		char text[160];
+		snprintf(text, sizeof(text), "%s%s%s (%s)", aKind, name.empty() ? "" : ": ", name.c_str(),
+				 !RtSelfId ? "?" : ev->SourceID == RtSelfId ? "by me" : ev->DestinationID == RtSelfId ? "on me" : "other");
+		PushLog("rtapi", "event", ev->SkillID, text, rc::Match::None);
+	}
+}
+#define RT_COUNTER(NAME) static void OnRtCount_##NAME(void* aArgs) { RtCountEvent(#NAME, aArgs); }
+RT_COUNTER(BLOCK) RT_COUNTER(COMBO) RT_COUNTER(DOWN) RT_COUNTER(EVADE) RT_COUNTER(INTERRUPT) RT_COUNTER(INVULNERABILITY_ABSORB)
+RT_COUNTER(MISSED_BY_SOURCE) RT_COUNTER(MISSED_TARGET) RT_COUNTER(RESIST) RT_COUNTER(SKILL_ABSORBED) RT_COUNTER(SKILL_END)
+static const struct { const char* Event; void (*Handler)(void*); } kRtCounters[] = {
+	{ EV_RTAPI_COMBAT_BLOCK, OnRtCount_BLOCK }, { EV_RTAPI_COMBAT_COMBO, OnRtCount_COMBO }, { EV_RTAPI_COMBAT_DOWN, OnRtCount_DOWN },
+	{ EV_RTAPI_COMBAT_EVADE, OnRtCount_EVADE }, { EV_RTAPI_COMBAT_INTERRUPT, OnRtCount_INTERRUPT },
+	{ EV_RTAPI_COMBAT_INVULNERABILITY_ABSORB, OnRtCount_INVULNERABILITY_ABSORB }, { EV_RTAPI_COMBAT_MISSED_BY_SOURCE, OnRtCount_MISSED_BY_SOURCE },
+	{ EV_RTAPI_COMBAT_MISSED_TARGET, OnRtCount_MISSED_TARGET }, { EV_RTAPI_COMBAT_RESIST, OnRtCount_RESIST },
+	{ EV_RTAPI_COMBAT_SKILL_ABSORBED, OnRtCount_SKILL_ABSORBED }, { EV_RTAPI_COMBAT_SKILL_END, OnRtCount_SKILL_END },
+};
+
+// One of the player's hits took points off a defiance bar: there is a bar up, and crowd control is wanted now.
+static void OnRtBreakbar(void* aArgs)
+{
+	RTAPI::CombatBreakbarEvent* ev = (RTAPI::CombatBreakbarEvent*)aArgs;
+	if (!ev) { return; }
+	RtCountEvent("BREAKBAR", aArgs);
+	std::lock_guard<std::mutex> lock(Mutex);
+	if (RtSelfId && ev->Base.SourceID == RtSelfId && ev->Base.DestinationID != RtSelfId && ev->Points != 0.0f) { BreakbarAt = Now(); }
+}
+
+static void OnRtEnergy(void* aArgs)
+{
+	RTAPI::CombatEnergyEvent* ev = (RTAPI::CombatEnergyEvent*)aArgs;
+	if (!ev) { return; }
+	RtCountEvent("ENERGY", aArgs);
+	std::lock_guard<std::mutex> lock(Mutex);
+	if (RtSelfId && (ev->Base.SourceID == RtSelfId || ev->Base.DestinationID == RtSelfId)) { RtEnergy = ev->Energy; }
 }
 
 static void OnRtDeath(void* aArgs)
@@ -1859,6 +1933,23 @@ static void RenderOverlay()
 		{
 			ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "DOWNED - the rotation restarts when you are up");
 		}
+		else if (rot->Breakbar.Enabled && BreakbarAt && now - BreakbarAt < 4000)
+		{
+			// a defiance bar is being hit right now: show the crowd-control skills that are ready
+			ImGui::TextColored(ImVec4(0.35f, 0.85f, 1.0f, pulse), "%s", rot->Breakbar.Text.c_str());
+			int shown = 0;
+			for (int skill : rot->Breakbar.Skills)
+			{
+				if (shown >= 4 || Engine.Remaining(skill, now) > 1.0f) { continue; }
+				ImGui::SameLine();
+				ImVec2 at = ImGui::GetCursorScreenPos();
+				IconStyle bstyle;
+				bstyle.Border = 2.0f * scale;
+				DrawSkill(dl, rot->Skills[skill], at, inst, bstyle);
+				ImGui::Dummy(ImVec2(inst, inst));
+				shown++;
+			}
+		}
 		else if (NoticeAt && now - NoticeAt < 1500)
 		{
 			ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "%s", NoticeText.c_str());
@@ -1966,7 +2057,14 @@ static void SaveLearnedCooldownsLocked()
 // known instead of assumed: recharges and predicted cast times follow them.
 static void UpdateBoonsLocked(uint64_t aNow)
 {
-	if (!BoonSeenAt) { return; } // nothing seen yet: the "I usually have alacrity" setting stands
+	if (!BoonSeenAt)
+	{
+		// Boons are not being reported. Until they are: the player's own setting, or being in a full group inside an
+		// instance (fractals, raids, strikes), where alacrity is close to permanent.
+		bool grouped = RtData && RtData->GameBuild && RtData->GroupMemberCount >= 5 && RtData->MapType == RTAPI::EMapType::Instance;
+		Engine.CooldownScale = (Settings.AssumeAlacrity || grouped) ? 0.8f : 1.0f;
+		return;
+	}
 	Engine.CooldownScale = aNow < AlacrityUntil ? 0.8f : 1.0f;
 	Engine.CastScale     = aNow < QuicknessUntil ? 0.67f : 1.0f;
 }
@@ -2712,6 +2810,16 @@ static std::string BuildDiagnosticsLocked()
 			 RtSelfId ? "known" : "not known yet", (unsigned long long)RtCasts, (unsigned long long)RtCastsRaw, (unsigned long long)RtHealthEvents,
 			 (unsigned long long)RtFailed);
 	out << line;
+	out << "realtime api events:";
+	if (RtEventCounts.empty()) { out << " none besides health"; }
+	for (const auto& counted : RtEventCounts) { out << " " << counted.first << "=" << counted.second; }
+	out << "\n";
+	if (RtData && RtData->GameBuild)
+	{
+		snprintf(line, sizeof(line), "realtime api data: group type %u, members %u, map type %u, character state 0x%x, last energy %.0f\n",
+				 (unsigned)RtData->GroupType, (unsigned)RtData->GroupMemberCount, (unsigned)RtData->MapType, (unsigned)RtData->CharacterState, RtEnergy);
+		out << line;
+	}
 	snprintf(line, sizeof(line), "boons: %s, alacrity %s, quickness %s, recharge factor %.2f\n", BoonSeenAt ? "reported" : "not seen yet",
 			 now < AlacrityUntil ? "yes" : "no", now < QuicknessUntil ? "yes" : "no", Engine.CooldownScale);
 	out << line;
@@ -2898,6 +3006,9 @@ static void AddonLoad(AddonAPI_t* aApi)
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_OUT_OF_RANGE, OnRtOutOfRange);
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_OBSTRUCTED, OnRtObstructed);
+	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_BREAKBAR, OnRtBreakbar);
+	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_ENERGY, OnRtEnergy);
+	for (const auto& counter : kRtCounters) { APIDefs->Events_Subscribe(counter.Event, counter.Handler); }
 
 	APIDefs->WndProc_Register(OnWndProc);
 
@@ -2938,6 +3049,9 @@ static void AddonUnload()
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_OUT_OF_RANGE, OnRtOutOfRange);
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_OBSTRUCTED, OnRtObstructed);
+	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_BREAKBAR, OnRtBreakbar);
+	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_ENERGY, OnRtEnergy);
+	for (const auto& counter : kRtCounters) { APIDefs->Events_Unsubscribe(counter.Event, counter.Handler); }
 
 	{
 		std::lock_guard<std::mutex> lock(Mutex);

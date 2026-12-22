@@ -116,6 +116,7 @@ namespace rc
 		// Name to show for a set: from 'set_names', else the set key with a capital letter.
 		std::string SetName(const std::string& aSet) const;
 		Alert              LowHealth;
+		Alert              Breakbar;  // crowd-control skills to suggest while a defiance bar is being hit
 		std::map<std::string, DynState> Dyn; // stance name (= skill 'set') -> priorities; empty = no dynamic mode
 		std::string        DynStart;         // stance a fight starts in
 		std::vector<int>   DynWeave;         // instants to press whenever they are ready, whatever else is happening

@@ -166,7 +166,7 @@ def heal_luminary(rot):
 def spear_luminary(base):
     """Power Luminary with spear and greatsword: the build Snow Crows benchmarks (about 42k). It shares the
     greatsword, Forge, virtue and utility skills with the greatsword / hammer file, so it is derived from that."""
-    keep = ("gs", "forge", "enter", "exit", "swap", "f1", "f2", "f3", "effulgent", "piercing", "daring", "heal")
+    keep = ("gs", "forge", "enter", "exit", "swap", "f1", "f2", "f3", "effulgent", "piercing", "daring", "heal", "bane")
     skills = {k: dict(v) for k, v in base["skills"].items() if k.startswith(keep)}
     skills["enter"]["to"] = "forge_long"
     skills.update({
@@ -205,7 +205,8 @@ def spear_luminary(base):
         "specialization": base["specialization"],
         "weapons": ["spear", "gs"],
         "set_names": {"gs": "Greatsword", "spear": "Spear", "forge": "Radiant Forge"},
-        "alerts": base.get("alerts", {}),
+        "alerts": {"low_health": base["alerts"]["low_health"],
+                   "breakbar": {"text": "BREAK BAR", "skills": ["bane", "gs5", "spear5", "forge2a", "piercing"]}},
         "_help": [
             "Snow Crows' benchmark build (about 42k on the golem), with MetaBattle's rules. Needs Janthir Wilds for the spear.",
             "Greatsword: symbol, Whirling Wrath, Leap, auto attacks, a one-second Forge dip for Dazzling Hammer + Shining Spin,",
