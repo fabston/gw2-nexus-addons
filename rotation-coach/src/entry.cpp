@@ -892,7 +892,7 @@ static void PushLog(const char* aSource, const char* aKind, uint32_t aId, const 
 		}
 	}
 	EventLog.push_back(LogEntry{ Now(), aSource, aKind, aId, aName ? aName : "", aResult, 1 });
-	if (EventLog.size() > 300) { EventLog.pop_front(); }
+	if (EventLog.size() > 1500) { EventLog.pop_front(); }
 }
 
 static bool IsUtilitySlot(const std::string& aSlot)
@@ -2416,6 +2416,62 @@ static void OptionsLook(bool& aChanged)
 	aChanged |= ImGui::Checkbox("Show the step I just did (dimmed)", &Settings.ShowPrevious);
 }
 
+// Caller must hold Mutex. Everything needed to see how tracking is doing, as plain text. No character or account names.
+static std::string BuildDiagnosticsLocked()
+{
+	std::ostringstream out;
+	char line[512];
+	uint64_t now = Now();
+
+	out << "Rotation Coach diagnostics  v" << ADDON_VER_MAJOR << "." << ADDON_VER_MINOR << "." << ADDON_VER_BUILD << "\n";
+	const rc::Rotation* rot = Engine.GetRotation();
+	out << "rotation: " << (rot ? rot->DisplayName() + " (" + rot->File + ")" : std::string("none")) << "\n";
+	out << "profession " << LastProf << ", elite spec " << LastSpec << ", map " << LastMapId << " (" << MapKind() << ")\n";
+	out << "events: arcdps " << ArcEventsSeen << ", realtime api " << RtEventsSeen << "\n";
+	snprintf(line, sizeof(line), "health reported: %s\n", SelfHealth >= 0.0f ? "yes" : "no");
+	out << line;
+	out << "weapon believed in hand: " << (Engine.CurrentWeapon().empty() ? "unknown" : Engine.CurrentWeapon()) << "\n";
+	out << "settings: key_advance=" << Settings.KeyAdvance << " skip_recharging=" << Settings.SkipRecharging << " assume_alacrity=" << Settings.AssumeAlacrity
+		<< " auto_slots=" << Settings.AutoSlots << " auto_keys=" << Settings.AutoKeys << "\n";
+
+	out << "\nkeys:";
+	for (int i = 0; i < kSlotCount; i++) { out << " " << kSlots[i] << "=" << (Settings.Keys[i][0] ? Settings.Keys[i] : "-") << (ParsedKeys[i].Vk ? "" : "(!)"); }
+	out << "\n";
+
+	if (rot)
+	{
+		out << "\nskills (slot, ids, recharge):\n";
+		for (size_t i = 0; i < rot->Skills.size(); i++)
+		{
+			const rc::Skill& skill = rot->Skills[i];
+			std::string ids;
+			for (uint32_t id : skill.Ids) { ids += (ids.empty() ? "" : ",") + (id == rc::ID_WEAPON_SWAP ? std::string("swap") : std::to_string(id)); }
+			float using_ = Engine.EffectiveCooldown((int)i);
+			snprintf(line, sizeof(line), "  %-10s %-24s %-6s ids[%s]  base %.0f using %.1f %s%s\n", skill.Key.c_str(), skill.Name.c_str(), skill.Slot.c_str(), ids.c_str(),
+					 skill.Cooldown, using_, Engine.LearnedCooldown((int)i) > 0.0f ? "learned" : "assumed", Engine.IsEventConfirmed((int)i) ? " confirmed" : "");
+			out << line;
+		}
+	}
+
+	if (!ReportLines.empty())
+	{
+		out << "\nlast fight report:\n";
+		for (const std::string& report : ReportLines) { out << "  " << report << "\n"; }
+	}
+
+	out << "\nevent log, oldest first (seconds ago | source | kind | id | skill | result | repeats):\n";
+	for (const LogEntry& entry : EventLog)
+	{
+		std::string id = entry.Id == rc::ID_WEAPON_SWAP ? "swap" : entry.Id ? std::to_string(entry.Id) : "-";
+		snprintf(line, sizeof(line), "%8.1f | %-9s | %-6s | %-7s | %-28s | %-10s | %d\n", (now - entry.Time) / 1000.0f, entry.Source, entry.Kind, id.c_str(),
+				 entry.Name.c_str(), MatchLabel(entry.Result), entry.Count);
+		out << line;
+	}
+	return out.str();
+}
+
+static std::string DiagnosticsNote; // result of the last export, shown under the button
+
 static void OptionsAdvanced(bool& aChanged)
 {
 	ImGui::PushItemWidth(220.0f);
@@ -2438,6 +2494,19 @@ static void OptionsAdvanced(bool& aChanged)
 	HelpMarker("Shows every cast the addon sees and the skill ID the game reported. Use it when a skill is not recognised.");
 
 	std::lock_guard<std::mutex> lock(Mutex);
+
+	ImGui::SameLine();
+	if (ImGui::Button("Copy diagnostics"))
+	{
+		std::string text = BuildDiagnosticsLocked();
+		ImGui::SetClipboardText(text.c_str());
+		fs::path file = AddonDir() / "diagnostics.txt";
+		std::ofstream out(file, std::ios::binary | std::ios::trunc);
+		out << text;
+		DiagnosticsNote = "Copied to the clipboard (paste it anywhere) and saved to " + file.string();
+	}
+	HelpMarker("Puts the event log, cooldown estimates, keys and settings on the clipboard as text, and saves the same\nto diagnostics.txt in the addon folder. It contains no character or account names.");
+	if (!DiagnosticsNote.empty()) { ImGui::TextWrapped("%s", DiagnosticsNote.c_str()); }
 
 	aChanged |= ImGui::Checkbox("Suggest skill IDs it does not know yet", &Settings.LearnIds);
 	HelpMarker("When you press the key for the expected skill and a cast with an unknown ID starts right after,\nit is offered here. Check the name before you accept: it is a guess from timing.");
