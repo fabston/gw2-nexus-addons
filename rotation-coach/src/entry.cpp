@@ -2211,19 +2211,152 @@ static bool ShowSequence = false;
 static void RenderSequenceWindow()
 {
 	if (!ShowSequence) { return; }
-	ImGui::SetNextWindowSize(ImVec2(760, 460), ImGuiCond_FirstUseEver);
+	ImGui::SetNextWindowSize(ImVec2(820, 560), ImGuiCond_FirstUseEver);
 	if (ImGui::Begin("Rotation Coach - Full rotation", &ShowSequence, ImGuiWindowFlags_NoCollapse))
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
 		const rc::Rotation* rot = Engine.GetRotation();
-		if (!rot) { ImGui::TextDisabled("No rotation is active on this character."); }
-		else
-		{
-			const float scale = NexusLink && NexusLink->Scaling > 0.1f ? NexusLink->Scaling : 1.0f;
-			const float icon  = 42.0f * scale, inst = 22.0f * scale, gap = 6.0f * scale;
-			const uint64_t now = Now();
-			ImDrawList* dl = ImGui::GetWindowDrawList();
+		if (!rot) { ImGui::TextDisabled("No rotation is active on this character."); ImGui::End(); return; }
 
+		const float scale = NexusLink && NexusLink->Scaling > 0.1f ? NexusLink->Scaling : 1.0f;
+		const float icon  = 42.0f * scale, small = 32.0f * scale, gap = 5.0f * scale;
+		ImDrawList* dl = ImGui::GetWindowDrawList();
+
+		// --- a row of tiles that wraps at the window edge. Everything sits on one line: an instant follows its
+		//     skill after a "+", the same way the overlay shows it.
+		float rowX = 0.0f, rowAvail = 0.0f;
+		auto beginRow = [&]() { rowX = 0.0f; rowAvail = ImGui::GetContentRegionAvail().x; };
+		auto place = [&](float aWidth, bool aKeepWithPrevious)
+		{
+			if (rowX > 0.0f && (aKeepWithPrevious || rowX + aWidth <= rowAvail)) { ImGui::SameLine(0.0f, gap); }
+			else { rowX = 0.0f; }
+			rowX += aWidth + gap;
+		};
+		auto isWeapon = [&](const std::string& aSet) { return std::find(rot->Weapons.begin(), rot->Weapons.end(), aSet) != rot->Weapons.end(); };
+		auto tile = [&](const rc::Skill& aSkill, float aSize, IconStyle aStyle, const std::string& aTip, bool aKeepWithPrevious)
+		{
+			place(aSize, aKeepWithPrevious);
+			ImVec2 at = ImGui::GetCursorScreenPos();
+			DrawSkill(dl, aSkill, ImVec2(at.x, at.y + (icon - aSize) * 0.5f), aSize, aStyle);
+			ImGui::Dummy(ImVec2(aSize, icon));
+			if (ImGui::IsItemHovered()) { ImGui::SetTooltip("%s", aTip.c_str()); }
+		};
+		auto label = [&](const char* aText, ImU32 aCol, bool aKeepWithPrevious)
+		{
+			ImVec2 size = ImGui::CalcTextSize(aText);
+			place(size.x, aKeepWithPrevious);
+			ImVec2 at = ImGui::GetCursorScreenPos();
+			dl->AddText(ImVec2(at.x, at.y + (icon - size.y) * 0.5f), aCol, aText);
+			ImGui::Dummy(ImVec2(size.x, icon));
+		};
+		const ImU32 dim = IM_COL32(170, 175, 185, 255);
+
+		// A skill tile plus its instants, each instant after a "+".
+		auto step = [&](int aSkill, const std::vector<int>& aWith, bool aCurrent, bool aOptional, const std::string& aNote,
+						const std::string& aSwapFrom, const std::string& aSwapTo)
+		{
+			const rc::Skill& skill = rot->Skills[aSkill];
+			IconStyle style;
+			style.Optional = aOptional;
+			style.Border   = aCurrent ? 3.5f * scale : 1.5f * scale;
+			if (!aSwapTo.empty()) { style.SwapTo = &aSwapTo; style.SwapFrom = aSwapFrom.empty() ? nullptr : &aSwapFrom; }
+			std::string tip = aSwapTo.empty() ? skill.Name : "Swap to " + rot->SetName(aSwapTo);
+			if (aOptional)      { tip += "\n(only when it is ready)"; }
+			if (!aNote.empty()) { tip += "\n" + aNote; }
+			tile(skill, icon, style, tip, false);
+			for (int with : aWith)
+			{
+				label("+", dim, true);
+				IconStyle wstyle;
+				wstyle.Border = 1.5f * scale;
+				tile(rot->Skills[with], small, wstyle, rot->Skills[with].Name + "\n(instant: press it during " + skill.Name + ")", true);
+			}
+		};
+
+		ImGui::TextUnformatted(rot->DisplayName().c_str());
+		ImGui::TextDisabled("Hover a tile for its name. A thick border marks what the overlay is asking for right now.");
+		ImGui::Separator();
+
+		// ------------------------------------------------------------------ dynamic mode: the priorities
+		if (Engine.IsDynamic())
+		{
+			const rc::Step* head = Engine.StepAt(Engine.Position());
+			ImGui::TextWrapped("Dynamic mode is on. In each stance the overlay asks for the first skill in the row that is ready.");
+			ImGui::Spacing();
+
+			std::vector<std::string> order;
+			if (rot->Dyn.count(rot->DynStart)) { order.push_back(rot->DynStart); }
+			for (const std::string& weapon : rot->Weapons) { if (rot->Dyn.count(weapon) && std::find(order.begin(), order.end(), weapon) == order.end()) { order.push_back(weapon); } }
+			for (const auto& state : rot->Dyn) { if (std::find(order.begin(), order.end(), state.first) == order.end()) { order.push_back(state.first); } }
+
+			for (const std::string& name : order)
+			{
+				const rc::DynState& stance = rot->Dyn.at(name);
+				bool here = Engine.DynamicState() == name;
+
+				// "forge_long" -> "Forge long"; weapon sets use their display name
+				std::string title = rot->SetNames.count(name) || isWeapon(name) ? rot->SetName(name) : name;
+				for (char& c : title) { if (c == '_') { c = ' '; } }
+				if (!title.empty() && title[0] >= 'a' && title[0] <= 'z') { title[0] = (char)(title[0] - 'a' + 'A'); }
+
+				ImGui::TextColored(here ? ImVec4(1.0f, 0.86f, 0.3f, 1.0f) : ImVec4(0.85f, 0.87f, 0.9f, 1.0f), "%s%s", title.c_str(), here ? "   (you are here)" : "");
+				ImGui::SameLine();
+				ImGui::TextDisabled(stance.Ordered ? "- in this order, skipping what is recharging" : "- first one that is ready");
+
+				beginRow();
+				for (const rc::DynEntry& entry : stance.Priority)
+				{
+					std::vector<int> with = entry.With;
+					if (!entry.WithFirst.empty()) { with.push_back(entry.WithFirst[0]); }
+					std::string note = entry.Note;
+					if (entry.WithFirst.size() > 1) { note += (note.empty() ? "" : "\n") + std::string("Instant: ") + rot->Skills[entry.WithFirst[0]].Name + ", or " + rot->Skills[entry.WithFirst[1]].Name + " when that is recharging"; }
+					if (entry.NeedsRecent >= 0 && !entry.Chain) { note += (note.empty() ? "" : "\n") + std::string("Only after ") + rot->Skills[entry.NeedsRecent].Name; }
+					if (entry.Chain)                            { note += (note.empty() ? "" : "\n") + std::string("Second press: always first while it is pending"); }
+					if (entry.MinStanceSec > 0.0f)              { char t[64]; snprintf(t, sizeof(t), "Not before %.0fs on this weapon", entry.MinStanceSec); note += (note.empty() ? "" : "\n") + std::string(t); }
+					for (int needed : entry.NeedsReady)         { note += (note.empty() ? "" : "\n") + std::string("Only while ") + rot->Skills[needed].Name + " is ready"; }
+
+					std::string swapTo, swapFrom;
+					if (rot->Skills[entry.Skill].To == "other" && isWeapon(name))
+					{
+						swapFrom = name;
+						for (const std::string& weapon : rot->Weapons) { if (weapon != name) { swapTo = weapon; break; } }
+					}
+					bool current = here && head && head->Skill == entry.Skill;
+					step(entry.Skill, with, current, false, note, swapFrom, swapTo);
+				}
+				if (stance.Filler >= 0)
+				{
+					label("  while waiting:", dim, false);
+					IconStyle fstyle;
+					fstyle.Border = 1.5f * scale;
+					fstyle.Alpha  = 0.85f;
+					tile(rot->Skills[stance.Filler], small, fstyle, rot->Skills[stance.Filler].Name + "\n(shown while everything else recharges)", true);
+				}
+				ImGui::Spacing();
+			}
+
+			if (!rot->DynWeave.empty())
+			{
+				ImGui::TextColored(ImVec4(0.85f, 0.87f, 0.9f, 1.0f), "Instants");
+				ImGui::SameLine();
+				ImGui::TextDisabled("- shown next to the current skill whenever they are ready");
+				beginRow();
+				for (int weave : rot->DynWeave)
+				{
+					IconStyle wstyle;
+					wstyle.Border = 1.5f * scale;
+					tile(rot->Skills[weave], small, wstyle, rot->Skills[weave].Name, false);
+				}
+				ImGui::Spacing();
+			}
+			ImGui::Separator();
+		}
+
+		// ------------------------------------------------------------------ the guide's fixed order
+		bool showFixed = !Engine.IsDynamic();
+		if (Engine.IsDynamic()) { showFixed = ImGui::CollapsingHeader("The guide's fixed order (for reference)"); }
+		if (showFixed)
+		{
 			size_t pos      = Engine.Position();
 			bool   inOpener = pos < rot->Opener.size();
 			size_t current  = inOpener ? pos : (rot->Loop.empty() ? 0 : (pos - rot->Opener.size()) % rot->Loop.size());
@@ -2232,71 +2365,31 @@ static void RenderSequenceWindow()
 			{
 				if (aSteps.empty()) { return; }
 				ImGui::TextDisabled("%s", aTitle);
-				float avail = ImGui::GetContentRegionAvail().x;
-				float x     = 0.0f;
+				beginRow();
 				for (size_t i = 0; i < aSteps.size(); i++)
 				{
-					const rc::Step&  step  = aSteps[i];
-					const rc::Skill& skill = rot->Skills[step.Skill];
-					float withWidth = step.With.empty() ? 0.0f : step.With.size() * inst + (step.With.size() - 1) * 3.0f;
-					float width     = std::max(icon, withWidth);
-
-					if (x > 0.0f && x + width > avail) { x = 0.0f; }
-					if (x > 0.0f) { ImGui::SameLine(0.0f, gap); }
-					ImVec2 at = ImGui::GetCursorScreenPos();
-
-					IconStyle style;
-					style.Optional = step.Optional;
-					style.Border   = (aIsCurrentSection && i == current) ? 3.5f * scale : 1.5f * scale;
+					const rc::Step& st = aSteps[i];
 					std::string swapTo, swapFrom;
-					if (skill.Set == "swap")
+					if (rot->Skills[st.Skill].Set == "swap")
 					{
 						for (size_t k = 1; k < aSteps.size() && swapTo.empty(); k++)
 						{
 							const std::string& set = rot->Skills[aSteps[(i + k) % aSteps.size()].Skill].Set;
-							if (std::find(rot->Weapons.begin(), rot->Weapons.end(), set) != rot->Weapons.end()) { swapTo = set; }
+							if (isWeapon(set)) { swapTo = set; }
 						}
 						for (size_t k = 1; k <= i && swapFrom.empty(); k++)
 						{
 							const std::string& set = rot->Skills[aSteps[i - k].Skill].Set;
-							if (std::find(rot->Weapons.begin(), rot->Weapons.end(), set) != rot->Weapons.end()) { swapFrom = set; }
+							if (isWeapon(set)) { swapFrom = set; }
 						}
-						if (!swapTo.empty()) { style.SwapTo = &swapTo; style.SwapFrom = swapFrom.empty() ? nullptr : &swapFrom; }
 					}
-					DrawSkill(dl, skill, ImVec2(at.x + (width - icon) * 0.5f, at.y), icon, style);
-
-					float wx = at.x + (width - withWidth) * 0.5f;
-					for (int with : step.With)
-					{
-						IconStyle wstyle;
-						wstyle.Border  = 1.0f * scale;
-						wstyle.ShowKey = false;
-						DrawSkill(dl, rot->Skills[with], ImVec2(wx, at.y + icon + 3.0f), inst, wstyle);
-						wx += inst + 3.0f;
-					}
-
-					ImGui::Dummy(ImVec2(width, icon + 3.0f + inst));
-					if (ImGui::IsItemHovered())
-					{
-						std::string tip = std::to_string(i + 1) + ". " + skill.Name;
-						for (int with : step.With) { tip += "\n  + " + rot->Skills[with].Name; }
-						if (step.Optional)      { tip += "\n(only when it is ready)"; }
-						if (!step.Note.empty()) { tip += "\n" + step.Note; }
-						ImGui::SetTooltip("%s", tip.c_str());
-					}
-					x += width + gap;
-					if (step.LineEnd) { x = 0.0f; } // next step starts a new row, like the guide's lines
+					step(st.Skill, st.With, !Engine.IsDynamic() && aIsCurrentSection && i == current, st.Optional, st.Note, swapFrom, swapTo);
+					if (st.LineEnd) { rowX = 0.0f; } // next step starts a new row, like the guide's lines
 				}
 				ImGui::Spacing();
 			};
-
-			ImGui::TextUnformatted(rot->DisplayName().c_str());
-			ImGui::TextDisabled("Hover a skill for its name. The thick border is where the overlay is now.");
-			if (Engine.IsDynamic()) { ImGui::TextDisabled("Dynamic mode is on: this is the guide's fixed order for reference; the overlay picks from priorities."); }
-			ImGui::Separator();
 			section("First time through", rot->Opener, inOpener);
 			section("Then repeating  ( ? = only when it is ready )", rot->Loop, !inOpener);
-			(void)now;
 		}
 	}
 	ImGui::End();
