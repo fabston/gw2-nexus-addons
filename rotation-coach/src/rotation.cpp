@@ -1049,10 +1049,21 @@ namespace rc
 		// For a skill with a key of its own, an event only means "cast" if that key was just pressed. Without the
 		// press it is a passive effect or a lingering tick that happens to carry the skill's name.
 		std::vector<int> skills;
+		bool keyCounted = false;
 		for (int skill : it->second)
 		{
 			PendingPress[skill] = 0; // whatever was pressed for it, it happened
 			bool needsKey = aSkillId != ID_WEAPON_SWAP && OwnKey[skill] && KeySeen[skill];
+			// Its key already counted this cast (the elite: key, then the hit over a second later). The event
+			// confirms it and nothing more, wherever the rotation has moved to since.
+			if (needsKey && LastAccept[skill] >= LastKey[skill] && LastKey[skill] && aNowMs - LastKey[skill] <= 2500)
+			{
+				EventConfirmed[skill] = true;
+				KeyMisses[skill]      = 0;
+				LastSeen[skill]       = aNowMs;
+				keyCounted = true;
+				continue;
+			}
 			if (needsKey && aNowMs - LastKey[skill] > 2500) { continue; }
 			if (needsKey)
 			{
@@ -1062,7 +1073,7 @@ namespace rc
 			}
 			skills.push_back(skill);
 		}
-		if (skills.empty()) { return Match::None; }
+		if (skills.empty()) { return keyCounted ? Match::Duplicate : Match::None; }
 
 		// An unexpected weapon swap still changes which weapon is in hand.
 		if (aSkillId == ID_WEAPON_SWAP && Rot->Weapons.size() == 2 && !CurWeapon.empty())

@@ -167,6 +167,11 @@ static uint64_t                  LastKillMs     = 0;
 static RTAPI::RealTimeData*      RtData         = nullptr;
 static uint64_t                  RtCastAt       = 0;     // last cast start reported by the RealTime API
 static uint64_t                  RtCasts = 0, RtHealthEvents = 0, RtFailed = 0;
+static uint64_t                  RtCastsRaw = 0;         // cast-start events of anyone, before knowing which agent is the player
+// The RealTime API mirrors the player's own combat log, so the player is on one side of every event in it.
+// Counting which agent that is finds the player when its announcement was missed (this addon loaded later).
+static std::map<uint32_t, uint32_t> RtAgentSeen;
+static uint32_t                  RtAgentEvents  = 0;
 
 // Boons on the player, from ArcDPS's (delayed) feed. Alacrity shortens every recharge, quickness every cast.
 static uint64_t                  BoonSeenAt     = 0;     // any boon event on the player: the feed carries them
@@ -1215,7 +1220,7 @@ static void OnRtAgentRemoved(void* aArgs)
 	RTAPI::CombatAgent* agent = (RTAPI::CombatAgent*)aArgs;
 	if (!agent) { return; }
 	std::lock_guard<std::mutex> lock(Mutex);
-	if (agent->ID == RtSelfId) { RtSelfId = 0; }
+	if (agent->ID == RtSelfId) { RtSelfId = 0; RtAgentSeen.clear(); RtAgentEvents = 0; }
 }
 
 static void OnRtSkill(void* aArgs)
@@ -1227,10 +1232,34 @@ static void OnRtSkill(void* aArgs)
 	RtSkillNames[skill->ID] = std::string(skill->Name, strnlen(skill->Name, sizeof(skill->Name)));
 }
 
+// Caller must hold Mutex.
+static void RtNoteAgentsLocked(uint32_t aSource, uint32_t aDestination)
+{
+	if (RtSelfId || (!aSource && !aDestination)) { return; }
+	if (aSource) { RtAgentSeen[aSource]++; }
+	if (aDestination && aDestination != aSource) { RtAgentSeen[aDestination]++; }
+	RtAgentEvents++;
+	if (RtAgentEvents < 25) { return; }
+	uint32_t best = 0, bestCount = 0;
+	for (const auto& seen : RtAgentSeen) { if (seen.second > bestCount) { best = seen.first; bestCount = seen.second; } }
+	if (bestCount * 10 >= RtAgentEvents * 9) // on one side of at least 90% of the events
+	{
+		RtSelfId = best;
+		RtAgentSeen.clear();
+	}
+	else if (RtAgentEvents > 400) { RtAgentSeen.clear(); RtAgentEvents = 0; } // start over, e.g. after a map change
+}
+
 static void OnRtSkillBegin(void* aArgs)
 {
 	RTAPI::CombatEvent* ev = (RTAPI::CombatEvent*)aArgs;
-	if (!ev || !ev->SkillID) { return; }
+	if (!ev) { return; }
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		RtCastsRaw++;
+		RtNoteAgentsLocked(ev->SourceID, ev->DestinationID);
+	}
+	if (!ev->SkillID) { return; }
 
 	std::string name;
 	{
@@ -1279,6 +1308,7 @@ static void OnRtHealth(void* aArgs)
 	if (!ev) { return; }
 	std::lock_guard<std::mutex> lock(Mutex);
 	RtHealthEvents++;
+	RtNoteAgentsLocked(ev->Base.SourceID, ev->Base.DestinationID);
 
 	// a change to the player's own health: damage taken or healing received
 	if (RtSelfId && ev->Base.DestinationID == RtSelfId && ev->Health != 0.0f)
@@ -2678,8 +2708,9 @@ static std::string BuildDiagnosticsLocked()
 		}
 		out << "\n";
 	}
-	snprintf(line, sizeof(line), "realtime api: own agent %s, cast starts %llu, health events %llu, failed casts %llu\n",
-			 RtSelfId ? "known" : "not known yet", (unsigned long long)RtCasts, (unsigned long long)RtHealthEvents, (unsigned long long)RtFailed);
+	snprintf(line, sizeof(line), "realtime api: own agent %s, cast starts %llu (of %llu seen from anyone), health events %llu, failed casts %llu\n",
+			 RtSelfId ? "known" : "not known yet", (unsigned long long)RtCasts, (unsigned long long)RtCastsRaw, (unsigned long long)RtHealthEvents,
+			 (unsigned long long)RtFailed);
 	out << line;
 	snprintf(line, sizeof(line), "boons: %s, alacrity %s, quickness %s, recharge factor %.2f\n", BoonSeenAt ? "reported" : "not seen yet",
 			 now < AlacrityUntil ? "yes" : "no", now < QuicknessUntil ? "yes" : "no", Engine.CooldownScale);

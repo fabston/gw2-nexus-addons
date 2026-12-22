@@ -799,6 +799,22 @@ int main(int argc, char** argv)
 		CHECK(Current(s0).Key == "gs4");
 	}
 
+	// --- from a 0.5.7 play log: the elite is counted by its key, then its hit lands 1.5s later while the
+	//     rotation has already moved on. That hit is a confirmation, not a second step.
+	{
+		rc::Engine e2;
+		e2.DynamicWanted = true;
+		e2.SetRotation(&rot);
+		uint64_t n = 97000000;
+		e2.SmartRestart(n, true);
+		e2.OnCombat(9146, n += 500); e2.OnCombat(9081, n += 1000); e2.OnCombat(9080, n += 1000); e2.OnCombat(9147, n += 1000);
+		CHECK(Current(e2).Key == "daring");
+		CHECK(e2.OnKey("elite", n += 400) == rc::Match::Advanced);
+		int steps = e2.Stats().Steps;
+		CHECK(e2.OnCombat(76687, n += 1500) == rc::Match::Duplicate);
+		CHECK(e2.Stats().Steps == steps);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");
