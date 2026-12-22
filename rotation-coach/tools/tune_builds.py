@@ -38,6 +38,10 @@ def dragonhunter(rot):
     # Deflecting Shot is in every benchmark priority list; the GuildJen text never mentions it.
     skills.setdefault("longbow_3a", {"name": "Deflecting Shot", "slot": "w3", "set": "longbow", "dyn_cd": 10, "ids": [29630],
                                      "icon": "71415F58F7FF445672ADA1DA7BC12576E7FA557B/1012871.png"})
+    # Sword of Justice is an ammunition skill: the API gives 20s per charge; three charges is the wiki's figure.
+    skills["sword_of_justice"].update({"charges": 3, "charge_cd": 20, "use_gap": 1})
+    skills["sword_of_justice"].pop("dyn_cd", None)
+    skills["f1"]["reset_on_kill"] = True  # Renewed Justice (Radiance minor trait)
     # Zealous Blade (in this build): greatsword skills recharge 20% faster.
     for key, seconds in (("greatsword_2a", 6.4), ("greatsword_3a", 8), ("greatsword_4a", 9.6), ("greatsword_5a", 20)):
         skills[key].pop("cd", None)
@@ -59,7 +63,7 @@ def dragonhunter(rot):
                     {"skill": "longbow_2a"},
                     {"skill": "longbow_3a"},
                     {"skill": "swap", "min_stance_s": 9, "note": "After the second Symbol of Energy"},
-                    {"skill": "sword_of_justice", "once": True},
+                    {"skill": "sword_of_justice"},
                     {"skill": "longbow_5a", "note": "Let the cast finish"},
                 ],
             },
@@ -73,7 +77,7 @@ def dragonhunter(rot):
                     {"skill": "greatsword_3a"},
                     {"skill": "swap", "min_stance_s": 9, "note": "After the second Leap of Faith"},
                     {"skill": "greatsword_5a"},
-                    {"skill": "sword_of_justice", "once": True},
+                    {"skill": "sword_of_justice"},
                 ],
             },
         },
@@ -168,7 +172,7 @@ def spear_luminary(base):
     skills.update({
         "spear1": {"name": "Daybreaking Slash", "slot": "w1", "set": "spear", "cast": 0.6, "dedupe_ms": 300, "ids": [73055, 72923],
                    "icon": "9CE5430CF8490EAC2512AAC1C8362DD24A65D428/3379124.png"},
-        "spear2": {"name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "dyn_cd": 8, "ids": [72940],
+        "spear2": {"name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "charges": 2, "charge_cd": 8, "use_gap": 2, "ids": [72940],
                    "icon": "E1207948233A0CAC25B25F4B1240773719CC6838/3379125.png"},
         "spear3": {"name": "Gleaming Disc", "slot": "w3", "set": "spear", "cast": 0.75, "dyn_cd": 12, "dedupe_ms": 1500, "ids": [72978],
                    "icon": "0A7A6902DC73F1C8A50907DAAE080A3CA40BC44F/3379127.png"},
@@ -209,20 +213,44 @@ def spear_luminary(base):
             "Spear: Gleaming Disc, Helio Rush, then the long Forge visit: 2 2, Glaring Burst x5, 3, 4 4, 2 2, exit;",
             "then Symbol of Luminance, Helio Rush, Gleaming Disc, Solar Storm, swap.",
             "Detonate a light aura (Piercing Stance, else F3) right before entering the Forge on greatsword.",
-            "The benchmark opens already inside the Forge; here a fight simply starts on spear.",
-            "Helio Rush's recharge (8s) is an estimate from the benchmark log; the API does not list a usable value."
+            "MetaBattle's rules, followed by position since the addon cannot see light auras:",
+            "  - detonate before entering the Forge on greatsword: Piercing Stance, else F3 (shown on the Enter Forge tile);",
+            "  - Piercing Stance after Luminous Staff in the long visit; F3 is otherwise kept back, it only detonates;",
+            "  - F1, F2 and Effulgent Stance are held from leaving the Forge on spear until the first Leap of Faith on",
+            "    greatsword, so the Leap's aura is not wasted;",
+            "  - opener: press F1 and F2 and enter the Forge before the pull, then elite, Staff + Piercing Stance,",
+            "    Dazzling Hammer, Shining Spin, exit onto spear. If you start on spear instead, the overlay follows.",
+            "Helio Rush has two charges of 8s each (official API); the rotation uses one before and one after the Forge."
         ],
         "skills": skills,
         "dynamic": {
-            "start": "spear",
-            "weave": ["effulgent", "f1", "f2", "piercing", "f3"],
+            "start": "prefight",
+            "start_weapon": "spear",
+            "set_stance": {"forge": "forge_long"},
+            "weave": ["effulgent", "f1", "f2"],
+            "weave_hold": {"after_kit_onto": "spear", "until": "gs3"},
             "states": {
+                "prefight": {
+                    "ordered": True,
+                    "priority": [
+                        {"skill": "enter", "to": "forge_open", "note": "Before the pull: press F1 and F2, then enter the Forge. Or just start on spear."},
+                    ],
+                },
+                "forge_open": {
+                    "ordered": True,
+                    "priority": [
+                        {"skill": "daring"},
+                        {"skill": "forge3", "with": ["piercing"]},
+                        {"skill": "forge2a"}, {"skill": "forge2b"},
+                        {"skill": "exit"},
+                    ],
+                },
                 "spear": {
                     "filler": "spear1",
                     "priority": [
                         {"skill": "spear5", "after": "exit", "in_stance": True, "within": 60, "note": "First after leaving the Forge"},
                         {"skill": "spear3"},
-                        {"skill": "spear2", "note": "Hold the cursor over the UI to stay in place"},
+                        {"skill": "spear2", "once": True, "note": "Hold the cursor over the UI to stay in place"},
                         {"skill": "spear4", "after": "exit", "in_stance": True, "within": 60},
                         {"skill": "swap", "after": "exit", "in_stance": True, "within": 60},
                         {"skill": "enter", "to": "forge_long", "needs_ready": ["forge2a"]},
@@ -237,7 +265,8 @@ def spear_luminary(base):
                         {"skill": "gs2", "note": "Stand inside the target so the projectiles hit"},
                         {"skill": "gs3", "note": "Leap through the symbol for a light aura"},
                         {"skill": "swap", "after": "exit", "in_stance": True, "within": 60},
-                        {"skill": "enter", "to": "forge_short", "needs_ready": ["forge2a"], "note": "Detonate first: Piercing Stance or F3"},
+                        {"skill": "enter", "to": "forge_short", "needs_ready": ["forge2a"], "with_first": ["piercing", "f3"],
+                         "note": "Detonate first: Piercing Stance, or F3"},
                         {"skill": "swap", "min_stance_s": 14},
                     ],
                 },
@@ -254,7 +283,7 @@ def spear_luminary(base):
                         {"skill": "forge2a"}, {"skill": "forge2b"},
                         {"skill": "forge1", "note": "Only hits with the hammer out: all five before the Staff"},
                         {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"},
-                        {"skill": "forge3", "note": "Symbol first, so the next skills combo"},
+                        {"skill": "forge3", "with": ["piercing"], "note": "Symbol first, so the next skills combo"},
                         {"skill": "daring"},
                         {"skill": "forge4a"}, {"skill": "forge4b"},
                         {"skill": "forge2a"}, {"skill": "forge2b", "note": "Always leave on the hammer"},

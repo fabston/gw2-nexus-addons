@@ -71,7 +71,7 @@
     "f2":        { "name": "Radiant Resolve",      "slot": "f2",    "set": "instant", "cd": 30, "ids": [78604, 78514], "detect": "both", "icon": "FA9E0C3E1024084F9E0F5505DAD826E242580C58/3713158.png" },
     "f3":        { "name": "Radiant Courage",      "slot": "f3",    "set": "instant", "cd": 45, "ids": [78358, 78770], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },
     "effulgent": { "name": "Effulgent Stance",     "slot": "util3", "set": "instant", "cd": 20, "ids": [76813], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
-    "piercing":  { "name": "Piercing Stance",      "slot": "util2", "set": "instant", "dyn_cd": 10, "ids": [77078], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
+    "piercing":  { "name": "Piercing Stance",      "slot": "util2", "set": "instant", "charges": 2, "charge_cd": 25, "use_gap": 1, "ids": [77078], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
     "daring":    { "name": "Daring Advance",       "slot": "elite", "set": "instant", "cd": 60, "announce": true, "cast": 0.75, "ids": [76687, 77198], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" }
   },
 
@@ -88,6 +88,7 @@
       "A stance is a 'set' name. 'after' + 'within' = only right after that skill. 'per_visit' = each entry once per visit.",
       "'filler' is shown while everything recharges. Skills move between stances with 'to' (see enter, exit, swap).",
       "'needs_ready': only offered while those skills are ready. 'weave': instants shown with the current skill whenever ready.",
+      "Ammunition skills: 'charges', 'charge_cd' (seconds per charge) and 'use_gap' (between two uses), from the official API.",
       "'chain': second half of a flip skill, always offered first while pending (pressing anything else loses it).",
       "'in_stance': the 'after' skill must have been used since arriving on this weapon. 'min_stance_s': not before that long.",
       "'ordered': true makes a stance a fixed sequence for the visit. An entry's 'to' picks which stance it leads to.",

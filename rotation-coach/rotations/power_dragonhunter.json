@@ -21,10 +21,10 @@
   ],
   "skills": {
     "longbow_4a": { "name": "Symbol of Energy", "slot": "w4", "set": "longbow", "ids": [ 29789 ], "icon": "7DFEE492C091D39ABA7F26020F06FFE0C7A30453/1012872.png", "dyn_cd": 12 },
-    "f1": { "name": "Spear of Justice", "slot": "f1", "set": "instant", "cd": 20, "ids": [ 29887 ], "detect": "both", "icon": "05BF0016EC3AF1EE01F6C405C3BB01EE6CAAE095/1012863.png", "cast": 0.1 },
+    "f1": { "name": "Spear of Justice", "slot": "f1", "set": "instant", "cd": 20, "ids": [ 29887 ], "detect": "both", "icon": "05BF0016EC3AF1EE01F6C405C3BB01EE6CAAE095/1012863.png", "cast": 0.1, "reset_on_kill": true },
     "procession_of_blades": { "name": "Procession of Blades", "slot": "util2", "set": "instant", "cd": 16, "ids": [ 30364 ], "detect": "both", "icon": "D891D0C60ED609CB5C65ECFED69D3FFF077FD3E4/1012878.png", "cast": 0.1 },
     "longbow_5a": { "name": "Hunter's Ward", "slot": "w5", "set": "longbow", "ids": [ 30628 ], "icon": "BA2C3116B20CF142F70D18394E377A043D3E0E96/1012873.png", "dyn_cd": 20 },
-    "sword_of_justice": { "name": "Sword of Justice", "slot": "util3", "set": "instant", "ids": [ 9168, 44846 ], "detect": "both", "icon": "98B40D09401B44949604E073F5F793C660B7ED22/103669.png", "cast": 0.1 },
+    "sword_of_justice": { "name": "Sword of Justice", "slot": "util3", "set": "instant", "ids": [ 9168, 44846 ], "detect": "both", "icon": "98B40D09401B44949604E073F5F793C660B7ED22/103669.png", "cast": 0.1, "charges": 3, "charge_cd": 20, "use_gap": 1 },
     "longbow_2a": { "name": "True Shot", "slot": "w2", "set": "longbow", "cd": 4, "ids": [ 30229 ], "icon": "0B0A3D5C61D9DD0619FE032E3E752FB5AE0CE7BE/1012870.png" },
     "swap": { "name": "Weapon Swap", "slot": "swap", "set": "swap", "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": [ "weapon_swap" ], "detect": "both", "icon": "" },
     "greatsword_2a": { "name": "Whirling Wrath", "slot": "w2", "set": "greatsword", "ids": [ 9081 ], "icon": "374A9BB028E19F0B5D04622A33B36FA67E0EC938/103574.png", "dyn_cd": 6.4 },
@@ -93,7 +93,7 @@
           { "skill": "longbow_2a" },
           { "skill": "longbow_3a" },
           { "skill": "swap", "min_stance_s": 9, "note": "After the second Symbol of Energy" },
-          { "skill": "sword_of_justice", "once": true },
+          { "skill": "sword_of_justice" },
           { "skill": "longbow_5a", "note": "Let the cast finish" }
         ]
       },
@@ -107,7 +107,7 @@
           { "skill": "greatsword_3a" },
           { "skill": "swap", "min_stance_s": 9, "note": "After the second Leap of Faith" },
           { "skill": "greatsword_5a" },
-          { "skill": "sword_of_justice", "once": true }
+          { "skill": "sword_of_justice" }
         ]
       }
     }

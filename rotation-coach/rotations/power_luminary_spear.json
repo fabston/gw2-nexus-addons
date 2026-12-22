@@ -32,8 +32,14 @@
     "Spear: Gleaming Disc, Helio Rush, then the long Forge visit: 2 2, Glaring Burst x5, 3, 4 4, 2 2, exit;",
     "then Symbol of Luminance, Helio Rush, Gleaming Disc, Solar Storm, swap.",
     "Detonate a light aura (Piercing Stance, else F3) right before entering the Forge on greatsword.",
-    "The benchmark opens already inside the Forge; here a fight simply starts on spear.",
-    "Helio Rush's recharge (8s) is an estimate from the benchmark log; the API does not list a usable value."
+    "MetaBattle's rules, followed by position since the addon cannot see light auras:",
+    "  - detonate before entering the Forge on greatsword: Piercing Stance, else F3 (shown on the Enter Forge tile);",
+    "  - Piercing Stance after Luminous Staff in the long visit; F3 is otherwise kept back, it only detonates;",
+    "  - F1, F2 and Effulgent Stance are held from leaving the Forge on spear until the first Leap of Faith on",
+    "    greatsword, so the Leap's aura is not wasted;",
+    "  - opener: press F1 and F2 and enter the Forge before the pull, then elite, Staff + Piercing Stance,",
+    "    Dazzling Hammer, Shining Spin, exit onto spear. If you start on spear instead, the overlay follows.",
+    "Helio Rush has two charges of 8s each (official API); the rotation uses one before and one after the Forge."
   ],
   "skills": {
     "gs2": { "name": "Whirling Wrath", "slot": "w2", "set": "gs", "cd": 6.4, "cast": 0.75, "ids": [ 9081 ], "dedupe_ms": 2500, "icon": "374A9BB028E19F0B5D04622A33B36FA67E0EC938/103574.png" },
@@ -56,31 +62,53 @@
     "f2": { "name": "Radiant Resolve", "slot": "f2", "set": "instant", "cd": 30, "ids": [ 78604, 78514 ], "detect": "both", "icon": "FA9E0C3E1024084F9E0F5505DAD826E242580C58/3713158.png" },
     "f3": { "name": "Radiant Courage", "slot": "f3", "set": "instant", "cd": 45, "ids": [ 78358, 78770 ], "detect": "both", "icon": "61FA2B39C018F8930B38D1FC0FE5CE9C49BA681A/3713156.png" },
     "effulgent": { "name": "Effulgent Stance", "slot": "util3", "set": "instant", "cd": 20, "ids": [ 76813 ], "detect": "both", "icon": "59A7E145B5D6DC4CB9642F80007644791D302FA2/3680156.png" },
-    "piercing": { "name": "Piercing Stance", "slot": "util2", "set": "instant", "dyn_cd": 10, "ids": [ 77078 ], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
+    "piercing": { "name": "Piercing Stance", "slot": "util2", "set": "instant", "charges": 2, "charge_cd": 25, "use_gap": 1, "ids": [ 77078 ], "detect": "both", "icon": "E5805F3477ED5618E348043475FFA442C7C791E3/3680154.png" },
     "daring": { "name": "Daring Advance", "slot": "elite", "set": "instant", "cd": 60, "announce": true, "cast": 0.75, "ids": [ 76687, 77198 ], "detect": "both", "icon": "2E24D2089501C663801BF7CC567E1CC0F5714AD7/3680140.png" },
     "spear1": { "name": "Daybreaking Slash", "slot": "w1", "set": "spear", "cast": 0.6, "dedupe_ms": 300, "ids": [ 73055, 72923 ], "icon": "9CE5430CF8490EAC2512AAC1C8362DD24A65D428/3379124.png" },
-    "spear2": { "name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "dyn_cd": 8, "ids": [ 72940 ], "icon": "E1207948233A0CAC25B25F4B1240773719CC6838/3379125.png" },
+    "spear2": { "name": "Helio Rush", "slot": "w2", "set": "spear", "cast": 0.75, "charges": 2, "charge_cd": 8, "use_gap": 2, "ids": [ 72940 ], "icon": "E1207948233A0CAC25B25F4B1240773719CC6838/3379125.png" },
     "spear3": { "name": "Gleaming Disc", "slot": "w3", "set": "spear", "cast": 0.75, "dyn_cd": 12, "dedupe_ms": 1500, "ids": [ 72978 ], "icon": "0A7A6902DC73F1C8A50907DAAE080A3CA40BC44F/3379127.png" },
     "spear4": { "name": "Solar Storm", "slot": "w4", "set": "spear", "cast": 0.75, "dyn_cd": 15, "dedupe_ms": 4000, "ids": [ 73094 ], "icon": "D026ABCF610D6E9615A2F7BDB8716EAFB99AAAFB/3379128.png" },
     "spear5": { "name": "Symbol of Luminance", "slot": "w5", "set": "spear", "cast": 0.5, "dyn_cd": 20, "dedupe_ms": 6000, "ids": [ 73132 ], "icon": "0E1E2D69CBC3C0E36217506C6CCB710138035373/3379129.png" },
     "forge1": { "name": "Glaring Burst", "slot": "w1", "set": "forge", "cast": 0.5, "dedupe_ms": 300, "ids": [ 76572, 76950, 76982, 77058, 78674, 78730 ], "icon": "7E68406FAAC4FFF878CDD307B257C9D6AECE2935/3680152.png" }
   },
   "dynamic": {
-    "start": "spear",
+    "start": "prefight",
+    "start_weapon": "spear",
+    "set_stance": {
+      "forge": "forge_long"
+    },
     "weave": [
       "effulgent",
       "f1",
-      "f2",
-      "piercing",
-      "f3"
+      "f2"
     ],
+    "weave_hold": {
+      "after_kit_onto": "spear",
+      "until": "gs3"
+    },
     "states": {
+      "prefight": {
+        "ordered": true,
+        "priority": [
+          { "skill": "enter", "to": "forge_open", "note": "Before the pull: press F1 and F2, then enter the Forge. Or just start on spear." }
+        ]
+      },
+      "forge_open": {
+        "ordered": true,
+        "priority": [
+          { "skill": "daring" },
+          { "skill": "forge3", "with": [ "piercing" ] },
+          { "skill": "forge2a" },
+          { "skill": "forge2b" },
+          { "skill": "exit" }
+        ]
+      },
       "spear": {
         "filler": "spear1",
         "priority": [
           { "skill": "spear5", "after": "exit", "in_stance": true, "within": 60, "note": "First after leaving the Forge" },
           { "skill": "spear3" },
-          { "skill": "spear2", "note": "Hold the cursor over the UI to stay in place" },
+          { "skill": "spear2", "once": true, "note": "Hold the cursor over the UI to stay in place" },
           { "skill": "spear4", "after": "exit", "in_stance": true, "within": 60 },
           { "skill": "swap", "after": "exit", "in_stance": true, "within": 60 },
           { "skill": "enter", "to": "forge_long", "needs_ready": [ "forge2a" ] },
@@ -95,7 +123,7 @@
           { "skill": "gs2", "note": "Stand inside the target so the projectiles hit" },
           { "skill": "gs3", "note": "Leap through the symbol for a light aura" },
           { "skill": "swap", "after": "exit", "in_stance": true, "within": 60 },
-          { "skill": "enter", "to": "forge_short", "needs_ready": [ "forge2a" ], "note": "Detonate first: Piercing Stance or F3" },
+          { "skill": "enter", "to": "forge_short", "needs_ready": [ "forge2a" ], "with_first": [ "piercing", "f3" ], "note": "Detonate first: Piercing Stance, or F3" },
           { "skill": "swap", "min_stance_s": 14 }
         ]
       },
@@ -116,7 +144,7 @@
           { "skill": "forge1" },
           { "skill": "forge1" },
           { "skill": "forge1" },
-          { "skill": "forge3", "note": "Symbol first, so the next skills combo" },
+          { "skill": "forge3", "with": [ "piercing" ], "note": "Symbol first, so the next skills combo" },
           { "skill": "daring" },
           { "skill": "forge4a" },
           { "skill": "forge4b" },

@@ -1271,13 +1271,26 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			return 1;
 	}
 
-	if (!Settings.Enabled || !InCombat || !MumbleLink) { return 1; }
+	if (!Settings.Enabled || !MumbleLink) { return 1; }
 	if (!Settings.KeyAdvance && !Settings.LearnIds) { return 1; }
 	if (MumbleLink->Context.IsTextboxFocused || MumbleLink->Context.IsMapOpen) { return 1; }
 
 	for (int i = 0; i < kSlotCount; i++)
 	{
 		if (ParsedKeys[i].Vk != vk || !ModifiersMatch(ParsedKeys[i])) { continue; }
+
+		// Out of combat only one key matters: F4 in dynamic mode, because the benchmark openers enter the Forge
+		// before the pull. Everything else is ignored there (weapon swap has no recharge out of combat, and
+		// skills pressed while running around are not rotation steps).
+		if (!InCombat)
+		{
+			if (strcmp(kSlots[i], "f4") != 0 || !Settings.KeyAdvance) { continue; }
+			std::lock_guard<std::mutex> lock(Mutex);
+			if (!Engine.IsDynamic()) { continue; }
+			rc::Match pre = Engine.OnKey(kSlots[i], Now());
+			if (pre != rc::Match::None) { PushLog("key", "press", 0, "Profession 4 (F4), before the pull", pre); }
+			continue;
+		}
 
 		std::lock_guard<std::mutex> lock(Mutex);
 		uint64_t now = Now();
@@ -2216,7 +2229,10 @@ static void AddonRender()
 		if (!InCombat && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f))
 		{
 			if (Engine.Stats().Steps > 0) { BuildReportLocked(Engine.TakeStats()); SaveLearnedCooldownsLocked(); }
-			if (Engine.Started()) { Engine.SmartRestart(now, true); } // fight over: back to the first step
+			// Fight over: back to the first step. Progress made since the fight ended (entering the Forge before the
+			// next pull) is kept, unless that was so long ago that the Forge has run out by itself.
+			bool sinceCombat = Engine.LastAdvanceMs() > LastCombatMs;
+			if (Engine.Started() && (!sinceCombat || now - Engine.LastAdvanceMs() > 25000)) { Engine.SmartRestart(now, true); }
 		}
 		if (InCombat && ReportAutoOpened) { ReportOpen = false; ReportAutoOpened = false; }
 	}
@@ -2665,6 +2681,11 @@ static void OptionsAdvanced(bool& aChanged)
 			for (size_t i = 0; i < rot->Skills.size(); i++)
 			{
 				const rc::Skill& skill = rot->Skills[i];
+				if (skill.Charges > 1)
+				{
+					ImGui::Text("%-22s %d charges, %.0fs each", skill.Name.c_str(), skill.Charges, skill.ChargeCd);
+					continue;
+				}
 				if (skill.Cooldown <= 0.0f) { continue; }
 				float using_ = Engine.EffectiveCooldown((int)i);
 				bool  learned = fabsf(using_ - skill.Cooldown * Engine.CooldownScale) > 0.01f;

@@ -55,7 +55,7 @@ build/obj/%.o: %.cpp
 	$(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
 
 test: build/engine_test
-	./build/engine_test rotations/power_luminary.json
+	./build/engine_test rotations/power_luminary.json rotations/power_luminary_spear.json
 	@for f in $(ROTATIONS); do ./build/engine_test $$f --parse || exit 1; done
 
 build/engine_test: tests/engine_test.cpp src/rotation.cpp src/rotation.h src/gamebinds.cpp src/gamebinds.h

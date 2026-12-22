@@ -573,6 +573,125 @@ int main(int argc, char** argv)
 		CHECK(next && next->With.size() == next->WeaveFrom);
 	}
 
+	// --- spear / greatsword build: the MetaBattle rules ---------------------------------------------
+	if (argc > 2 && std::string(argv[2]).find(".json") != std::string::npos)
+	{
+		std::ifstream spearFile(argv[2]);
+		std::stringstream spearText;
+		spearText << spearFile.rdbuf();
+		rc::Rotation spear;
+		CHECK(spear.Parse(spearText.str(), err));
+		auto key = [&](const rc::Engine& aEngine, size_t aAhead) { const rc::Step* st = aEngine.StepAt(aEngine.Position() + aAhead); return st ? spear.Skills[st->Skill].Key : std::string("-"); };
+		auto hasWith = [&](const rc::Step* aStep, const char* aKey)
+		{
+			for (int w : aStep->With) { if (spear.Skills[w].Key == aKey) { return true; } }
+			return false;
+		};
+
+		// Opener as the guides have it: already in the Forge.
+		rc::Engine o;
+		o.DynamicWanted = true;
+		o.SetRotation(&spear);
+		uint64_t n = 50000000;
+		o.SmartRestart(n, true);
+		CHECK(o.DynamicState() == "prefight");
+		CHECK(key(o, 0) == "enter");
+		CHECK(o.OnKey("f4", n += 1000) == rc::Match::Advanced);      // entered before the pull
+		CHECK(o.DynamicState() == "forge_open");
+		CHECK(key(o, 0) == "daring" && key(o, 1) == "forge3" && key(o, 2) == "forge2a" && key(o, 4) == "exit" && key(o, 5) == "spear5");
+		CHECK(hasWith(o.StepAt(o.Position() + 1), "piercing"));      // Piercing Stance with the Staff
+
+		// A player who did not pre-enter and simply starts on spear is followed.
+		rc::Engine p2;
+		p2.DynamicWanted = true;
+		p2.SetRotation(&spear);
+		p2.SmartRestart(n, true);
+		CHECK(p2.OnCombat(72978, n += 500) == rc::Match::Advanced);  // Gleaming Disc
+		CHECK(p2.DynamicState() == "spear");
+		CHECK(key(p2, 0) == "spear2");
+
+		// Long visit from spear, back out: F1 / F2 / Effulgent Stance are held until the Leap of Faith on greatsword.
+		p2.OnCombat(72940, n += 1000);                               // Helio Rush
+		p2.OnKey("f4", n += 1500);
+		CHECK(p2.DynamicState() == "forge_long");
+		p2.OnCombat(77339, n += 600); p2.OnCombat(76910, n += 500);
+		p2.OnCombat(76708, n += 3500);                               // Luminous Staff (bursts skipped)
+		p2.OnCombat(76924, n += 800); p2.OnCombat(77366, n += 600);
+		p2.OnCombat(77339, n += 3000); p2.OnCombat(76910, n += 500);
+		p2.OnKey("f4", n += 600);                                    // out, onto spear
+		CHECK(p2.DynamicState() == "spear");
+		CHECK(key(p2, 0) == "spear5");
+		CHECK(p2.StepAt(p2.Position())->With.empty());               // held
+		p2.OnCombat(73132, n += 600);                                // Symbol of Luminance
+		p2.OnKey("swap", n += 3000);
+		CHECK(p2.DynamicState() == "gs");
+		CHECK(p2.StepAt(p2.Position())->With.empty());               // still held on greatsword
+		p2.OnCombat(9146, n += 500); p2.OnCombat(9081, n += 800);
+		p2.OnCombat(9080, n += 1200);                                // Leap of Faith: the hold ends
+		CHECK(!p2.StepAt(p2.Position())->With.empty());
+
+		// A weave hold lapses by itself if the Leap never comes (target died, player stayed on spear).
+		{
+			rc::Engine h;
+			h.DynamicWanted = true;
+			h.SetRotation(&spear);
+			uint64_t m = 60000000;
+			h.SmartRestart(m, true);
+			h.OnCombat(72978, m += 500);
+			h.OnKey("f4", m += 2000);
+			h.OnCombat(77339, m += 600); h.OnCombat(76910, m += 500);
+			h.OnKey("f4", m += 600);
+			h.SettleSkips(m += 300);
+			CHECK(h.StepAt(h.Position())->With.empty());
+			h.SettleSkips(m += 13000);
+			CHECK(!h.StepAt(h.Position())->With.empty());
+		}
+
+		// F4 pressed on greatsword when the overlay did not ask: still the short visit, not the long one.
+		{
+			rc::Engine g;
+			g.DynamicWanted = true;
+			g.SetRotation(&spear);
+			uint64_t m = 70000000;
+			g.SmartRestart(m, true);
+			g.OnCombat(9146, m += 500);                              // a greatsword skill: the player is on greatsword
+			CHECK(g.DynamicState() == "gs");
+			g.OnKey("f4", m += 400);
+			CHECK(g.DynamicState() == "forge_short");
+		}
+
+		// The Enter Forge tile on greatsword carries the detonator: Piercing Stance, or F3 when it has no charge.
+		bool found = false;
+		for (size_t i = 0; i < 8 && !found; i++)
+		{
+			const rc::Step* st = p2.StepAt(p2.Position() + i);
+			if (st && spear.Skills[st->Skill].Key == "enter") { found = hasWith(st, "piercing") || hasWith(st, "f3"); }
+		}
+		CHECK(found);
+	}
+
+	// --- ammunition: Piercing Stance has two charges of 25s each (20s at this engine's default 0.8 scale),
+	//     one second between uses
+	{
+		rc::Engine am;
+		am.DynamicWanted = true;
+		am.SetRotation(&rot);
+		int piercing = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "piercing") { piercing = (int)i; } }
+		uint64_t n = 80000000;
+		am.SmartRestart(n, true);
+		CHECK(am.Remaining(piercing, n) == 0.0f);
+		am.OnCombat(77078, n);                                        // first charge
+		CHECK(am.Remaining(piercing, n + 500) > 0.4f && am.Remaining(piercing, n + 500) < 0.6f);   // only the 1s gap
+		CHECK(am.Remaining(piercing, n + 1500) == 0.0f);              // second charge is there
+		am.OnCombat(77078, n + 2000);                                 // second charge
+		CHECK(am.Remaining(piercing, n + 3000) > 16.5f && am.Remaining(piercing, n + 3000) < 17.5f); // first is back 20s after the first use
+		CHECK(am.Remaining(piercing, n + 26000) == 0.0f);
+		am.OnCombat(77078, n + 26000);                                // used again at once
+		float left = am.Remaining(piercing, n + 27500);               // the second charge only started recharging at 20s
+		CHECK(left > 12.0f && left < 13.0f);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");
