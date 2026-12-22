@@ -1251,8 +1251,21 @@ static void RenderOverlay()
 			if (Settings.InstantsInline) { withWidth = 0.0f; } // drawn in the row itself, after the skill
 			columns.push_back(Column{ aPos, step, icon, std::max(icon, withWidth), aKind });
 		};
+		// Instants belong to the skill they are pressed during. Casting that skill moves the rotation on, but its
+		// instants are still owed: for a few seconds they stay lit next to the finished skill until pressed.
+		std::vector<int> owed; // indexes into the previous step's With
+		if (Engine.PreviousPosition() >= 0 && Engine.LastAdvanceMs() && now - Engine.LastAdvanceMs() < 4000)
+		{
+			const rc::Step* prev = Engine.StepAt((size_t)Engine.PreviousPosition());
+			for (size_t w = 0; prev && w < prev->With.size(); w++)
+			{
+				if (!Engine.IsWithDone((size_t)Engine.PreviousPosition(), w) && Engine.Remaining(prev->With[w], now) <= 1.0f) { owed.push_back((int)w); }
+			}
+		}
+		auto isOwed = [&](const Column& aCol, size_t aWith) { return aCol.Kind < 0 && std::find(owed.begin(), owed.end(), (int)aWith) != owed.end(); };
+
 		// the dimmed tile on the left is the step the player really just did; there is none right after a restart
-		if (Settings.ShowPrevious && Engine.PreviousPosition() >= 0) { addColumn((size_t)Engine.PreviousPosition(), -1); }
+		if ((Settings.ShowPrevious || !owed.empty()) && Engine.PreviousPosition() >= 0) { addColumn((size_t)Engine.PreviousPosition(), -1); }
 		addColumn(pos, 0);
 		for (int i = 1; i <= Settings.Upcoming; i++) { addColumn(pos + i, 1); }
 
@@ -1283,6 +1296,7 @@ static void RenderOverlay()
 			style.Alpha    = col.Kind < 0 ? 0.30f : col.Kind == 0 ? 1.0f : 0.80f;
 			style.Border   = col.Kind == 0 ? 3.0f * scale : 1.5f * scale;
 			if (col.Kind >= 0) { style.Cooldown = Engine.Remaining(col.Step->Skill, now); }
+			if (col.Kind < 0 && !owed.empty()) { style.Alpha = 0.60f; style.Done = true; } // cast, with instants still to press
 
 			if (col.Kind == 0)
 			{
@@ -1324,7 +1338,7 @@ static void RenderOverlay()
 			if (!col.Step->With.empty() && Settings.InstantsInline)
 			{
 				// "2 + Effulgent Stance + F1 + F2": the instants follow their skill in the same row, joined by a plus
-				float   tile     = col.Kind == 0 ? small : small * 0.86f;
+				float   tile     = (col.Kind == 0 || (col.Kind < 0 && !owed.empty())) ? small : small * 0.86f;
 				float   plusSize = std::max(12.0f, tile * 0.42f);
 				ImFont* font     = ImGui::GetFont();
 				ImVec2  plusDim  = font->CalcTextSizeA(plusSize, FLT_MAX, 0.0f, "+");
@@ -1340,6 +1354,11 @@ static void RenderOverlay()
 					wstyle.Border = 1.5f * scale;
 					wstyle.Done   = Engine.IsWithDone(col.Pos, w);
 					if (col.Kind >= 0) { wstyle.Cooldown = Engine.Remaining(col.Step->With[w], now); }
+					if (isOwed(col, w))
+					{
+						wstyle.Alpha  = 1.0f;
+						wstyle.Border = (2.5f + 2.0f * (0.5f + 0.5f * sinf((float)(now % 100000) / 110.0f))) * scale;
+					}
 					DrawSkill(dl, rot->Skills[col.Step->With[w]], ImVec2(wx, midY - tile * 0.5f), tile, wstyle);
 					wx += tile;
 				}
@@ -1358,6 +1377,7 @@ static void RenderOverlay()
 					wstyle.Border = 1.5f * scale;
 					wstyle.Done   = Engine.IsWithDone(col.Pos, w);
 					if (col.Kind >= 0) { wstyle.Cooldown = Engine.Remaining(col.Step->With[w], now); }
+					if (isOwed(col, w)) { wstyle.Alpha = 1.0f; wstyle.Border = 3.0f * scale; }
 					DrawSkill(dl, rot->Skills[col.Step->With[w]], ImVec2(wx, instRowY), instSize, wstyle);
 					wx += instSize + gap * 0.5f;
 				}
@@ -1379,6 +1399,19 @@ static void RenderOverlay()
 		{
 			const rc::Skill& skill = rot->Skills[current->Skill];
 			const char*      key   = KeyLabelForSlot(skill.Slot);
+			if (!owed.empty())
+			{
+				const rc::Step* prev = Engine.StepAt((size_t)Engine.PreviousPosition());
+				std::string     list;
+				for (int w : owed)
+				{
+					const rc::Skill& ws   = rot->Skills[prev->With[w]];
+					const char*      wkey = KeyLabelForSlot(ws.Slot);
+					list += std::string(list.empty() ? "" : " + ") + (wkey[0] ? std::string("[") + wkey + "] " : "") + ws.Name;
+				}
+				ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(SetColor("instant", 1.0f)), "Also press now: %s", list.c_str());
+			}
+
 			std::string title    = skill.Name;
 			std::string titleSet = skill.Set;
 			if (skill.Set == "swap")
