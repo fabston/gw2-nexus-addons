@@ -395,8 +395,8 @@ int main(int argc, char** argv)
 		CHECK(h.Remaining(f1, n + 100) > 10.0f);
 
 		// learned recharge can be saved and restored
-		h.SetLearnedCooldown(f1, 17.5f);
-		CHECK(h.LearnedCooldown(f1) == 17.5f && h.EffectiveCooldown(f1) == 17.5f);
+		h.SetLearnedCooldown(f1, 17.5f);                            // stored without alacrity; the live factor (0.8 here) goes on top
+		CHECK(h.LearnedCooldown(f1) == 17.5f && h.EffectiveCooldown(f1) == 14.0f);
 	}
 
 	// --- found in a real play log -------------------------------------------------------------------
@@ -760,6 +760,33 @@ int main(int argc, char** argv)
 		am.OnCombat(77078, n + 26000);                                // used again at once
 		float left = am.Remaining(piercing, n + 27500);               // the second charge only started recharging at 20s
 		CHECK(left > 12.0f && left < 13.0f);
+	}
+
+	// --- cast starts reported separately (RealTime API): a later hit confirms, a refused cast is taken back
+	{
+		rc::Engine r;
+		r.SetRotation(&rot);
+		int gs4 = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "gs4") { gs4 = (int)i; } }
+		uint64_t n = 95000000;
+		CHECK(r.OnCombat(9146, n) == rc::Match::Advanced);            // cast start
+		CHECK(r.OnCombat(9146, n + 1300, true) == rc::Match::Duplicate); // its hit, 1.3s later: no second step
+		CHECK(Current(r).Key == "gs3");
+		CHECK(r.OnCombat(9080, n + 2000, true) == rc::Match::Advanced);  // a hit with no start seen: still counts
+
+		// out of range: the press is not a cast
+		rc::Engine c;
+		c.SetRotation(&rot);
+		c.OnCombat(9146, n);
+		CHECK(c.Remaining(gs4, n + 500) > 5.0f);
+		CHECK(c.CancelCast(9146, n + 400));
+		CHECK(c.Remaining(gs4, n + 500) == 0.0f);
+
+		// alacrity seen or gone changes every estimate at once, learned or not
+		c.OnCombat(9146, n + 1000);
+		float withAlacrity = c.Remaining(gs4, n + 2000);
+		c.CooldownScale = 1.0f;
+		CHECK(c.Remaining(gs4, n + 2000) > withAlacrity + 1.5f);
 	}
 
 	// --- display names for sets

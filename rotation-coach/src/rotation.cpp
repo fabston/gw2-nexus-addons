@@ -296,6 +296,7 @@ namespace rc
 		size_t count = Rot ? Rot->Skills.size() : 0;
 		LastSeen.assign(count, 0);
 		LastCast.assign(count, 0);
+		PrevCast.assign(count, 0);
 		CastTimes.assign(count, std::vector<uint64_t>());
 		LearnedCd.assign(count, 0.0f);
 		Unseen.assign(count, 0);
@@ -370,7 +371,7 @@ namespace rc
 			// Ammunition: replay the recent casts. Charges come back one at a time, and the timer only runs while
 			// at least one is missing.
 			const std::vector<uint64_t>& casts = (aHistory ? *aHistory : CastTimes)[aSkill];
-			uint64_t regen   = (uint64_t)(skill.ChargeCd * LearnedScale() * 1000.0f);
+			uint64_t regen   = (uint64_t)(skill.ChargeCd * CooldownScale * 1000.0f);
 			int      charges = skill.Charges;
 			uint64_t since   = 0, lastUse = 0;
 			auto refill = [&](uint64_t aUntil)
@@ -412,27 +413,14 @@ namespace rc
 		return IsDynamic() ? skill.DynCooldown : 0.0f;
 	}
 
-	// The recharges learned so far say whether the player has alacrity: all near the listed value means none, all
-	// near 80% means alacrity. That is a better guess for the skills not learned yet than a fixed assumption.
-	float Engine::LearnedScale() const
-	{
-		std::vector<float> ratios;
-		for (size_t i = 0; i < LearnedCd.size(); i++)
-		{
-			float base = Rot->Skills[i].Cooldown > 0.0f ? Rot->Skills[i].Cooldown : (IsDynamic() ? Rot->Skills[i].DynCooldown : 0.0f);
-			if (LearnedCd[i] > 0.0f && base > 0.0f) { ratios.push_back(LearnedCd[i] / base); }
-		}
-		if (ratios.size() < 3) { return CooldownScale; }
-		std::sort(ratios.begin(), ratios.end());
-		return std::clamp(ratios[ratios.size() / 2], 0.75f, 1.0f);
-	}
-
+	// Learned recharges are stored as if without alacrity, and the current factor is applied on top. That way
+	// a value learned in a group stays right when playing alone, and the other way round.
 	float Engine::EffectiveCooldown(int aSkill) const
 	{
 		if (!Rot || aSkill < 0 || (size_t)aSkill >= LearnedCd.size()) { return 0.0f; }
 		float base = BaseCooldown(aSkill);
 		if (base <= 0.0f) { return 0.0f; }
-		return LearnedCd[aSkill] > 0.0f ? LearnedCd[aSkill] : base * LearnedScale();
+		return (LearnedCd[aSkill] > 0.0f ? LearnedCd[aSkill] : base) * CooldownScale;
 	}
 
 	// Remembers when a skill was cast, for the cooldown estimate. Repeat events of one cast (extra hits,
@@ -454,8 +442,9 @@ namespace rc
 					// Two casts this far apart prove the recharge is no longer than the gap. The gap only ever lowers the
 					// estimate: someone who waits for the overlay would otherwise teach it their own slowness.
 					float current = EffectiveCooldown(skill);
-					if (gap >= base * (aConfirmed ? 0.5f : 0.6f) && gap < current) { LearnedCd[skill] = gap; }
+					if (gap >= base * CooldownScale * (aConfirmed ? 0.5f : 0.6f) && gap < current) { LearnedCd[skill] = std::min(base, gap / CooldownScale); }
 				}
+				PrevCast[skill] = LastCast[skill];
 				LastCast[skill] = aNowMs;
 				Unseen[skill]   = 0;
 				PassedOver[skill] = 0;
@@ -698,7 +687,7 @@ namespace rc
 			if (Rot->Skills[skill].Charges > 1) { history[skill].push_back(t); }
 			for (int reset : Rot->Skills[skill].Resets) { last[reset] = 0; }
 			DynTransition(skill, to, ctx, t); // the stance changes when the cast starts, as it does for real casts
-			t += (uint64_t)(std::max(0.1f, Rot->Skills[skill].Cast) * 1000.0f);
+			t += (uint64_t)(std::max(0.1f, Rot->Skills[skill].Cast * CastScale) * 1000.0f);
 		}
 	}
 
@@ -776,7 +765,7 @@ namespace rc
 			if (base > 0.0f && LastCast[s] && pressed > LastCast[s])
 			{
 				float elapsed = (float)(pressed - LastCast[s]) / 1000.0f;
-				if (elapsed < base) { LearnedCd[s] = std::min(base, std::max(EffectiveCooldown((int)s) * 1.1f, elapsed + 1.0f)); }
+				if (elapsed < base) { LearnedCd[s] = std::min(base, std::max(EffectiveCooldown((int)s) * 1.1f, elapsed + 1.0f) / CooldownScale); }
 			}
 		}
 	}
@@ -1015,11 +1004,46 @@ namespace rc
 		return Match::None;
 	}
 
-	Match Engine::OnCombat(uint32_t aSkillId, uint64_t aNowMs)
+	bool Engine::CancelCast(uint32_t aSkillId, uint64_t aNowMs)
+	{
+		if (!Rot) { return false; }
+		auto it = IdToSkills.find(aSkillId);
+		if (it == IdToSkills.end()) { return false; }
+		bool undone = false;
+		for (int skill : it->second)
+		{
+			if (!LastCast[skill] || aNowMs < LastCast[skill] || aNowMs - LastCast[skill] > 1500) { continue; }
+			LastCast[skill] = PrevCast[skill];
+			LastSeen[skill] = PrevCast[skill];
+			if (!CastTimes[skill].empty()) { CastTimes[skill].pop_back(); }
+			undone = true;
+		}
+		if (undone && IsDynamic()) { Replan(aNowMs); }
+		return undone;
+	}
+
+	Match Engine::OnCombat(uint32_t aSkillId, uint64_t aNowMs, bool aHitOnly)
 	{
 		if (!Rot) { return Match::None; }
 		auto it = IdToSkills.find(aSkillId);
 		if (it == IdToSkills.end()) { return Match::None; }
+
+		// With cast starts reported separately, a hit shortly after the start belongs to that cast. Where no start
+		// was seen for this skill, the hit is all there is and is treated as before.
+		if (aHitOnly)
+		{
+			bool confirmed = false;
+			for (int skill : it->second)
+			{
+				if (LastCast[skill] && aNowMs >= LastCast[skill] && aNowMs - LastCast[skill] < 4000)
+				{
+					LastSeen[skill] = aNowMs;
+					PendingPress[skill] = 0;
+					confirmed = true;
+				}
+			}
+			if (confirmed) { return Match::Duplicate; }
+		}
 		// For a skill with a key of its own, an event only means "cast" if that key was just pressed. Without the
 		// press it is a passive effect or a lingering tick that happens to carry the skill's name.
 		std::vector<int> skills;

@@ -12,7 +12,8 @@ It only displays information. It never presses keys or sends input to the game.
 
 1. Install [Nexus](https://github.com/RaidcoreGG/Nexus).
 2. Install **ArcDPS** and, from the Nexus addon library, **ArcDPS Integration**. This is how the addon learns what you cast.
-   Optional: the **RealTime API** addon gives a second source of cast events.
+   Recommended: the **RealTime API** addon (Nexus library). It reports the moment a cast starts, where ArcDPS only reports
+   the first hit, plus out-of-range and obstructed casts and changes to your health.
 3. Download `RotationCoach.dll` from the [latest release](https://github.com/fabston/gw2-nexus-addons/releases/latest) and copy it into `<Guild Wars 2>/addons/`.
 4. In game, open Nexus, go to Addons and load **Fabston Rotation Coach**.
 
@@ -41,6 +42,9 @@ It only displays information. It never presses keys or sends input to the game.
   and the priority lists published by Snow Crows, MetaBattle and Hardstuck (see `rotation-coach/tools/tune_builds.py`
   and the `_help` notes in each rotation file). Things the addon cannot see are not modelled: light auras, boons,
   adrenaline, and real cooldowns.
+- **Alacrity and quickness are read from the game** once a boon event on you has been seen: recharges and predicted
+  cast times follow them, so estimates are right both alone and in a group.
+- **A cast the game refuses** (out of range, obstructed; needs RealTime API) is taken back and shown as a short notice.
 - **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
   in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a
   running health estimate and warns when that is low.

@@ -225,7 +225,11 @@ namespace rc
 		int  ExpectedSkillForSlot(const std::string& aSlot) const;
 
 		// A combat event with this skill ID was seen for the player.
-		Match OnCombat(uint32_t aSkillId, uint64_t aNowMs);
+		// aHitOnly: the event is a hit landing, and cast starts are reported separately (RealTime API). A hit of a
+		// skill whose cast start was seen moments ago then only confirms that cast.
+		Match OnCombat(uint32_t aSkillId, uint64_t aNowMs, bool aHitOnly = false);
+		// The cast that was just counted did not happen (out of range, obstructed): take it back.
+		bool CancelCast(uint32_t aSkillId, uint64_t aNowMs);
 		// The player pressed the key bound to this slot (e.g. "w2", "f4", "swap").
 		Match OnKey(const std::string& aSlot, uint64_t aNowMs);
 
@@ -243,7 +247,8 @@ namespace rc
 		uint64_t LastAdvanceMs() const { return LastAdvance; }
 
 		int   Lookahead     = 4;    // how many steps ahead a cast may match (resync after skipped steps)
-		float CooldownScale = 0.8f; // 0.8 = assume alacrity, 1.0 = no alacrity
+		float CooldownScale = 0.8f; // recharge factor right now: 0.8 with alacrity, 1.0 without
+		float CastScale     = 1.0f; // cast time factor right now: about 0.67 with quickness
 		bool  SkipRecharging = true; // also move past required steps whose skill is estimated to be recharging
 		bool  DynamicWanted  = false; // use the rotation's priorities when it has them (the addon turns this on)
 
@@ -259,7 +264,6 @@ namespace rc
 		float RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast, int aVisitGroups = -1,
 						  const std::vector<std::vector<uint64_t>>* aHistory = nullptr) const;
 		float BaseCooldown(int aSkill) const; // the file's recharge, or the dynamic-only one while dynamic mode is on
-		float LearnedScale() const;           // how the player's learned recharges compare with the listed ones (alacrity or not)
 		void  Replan(uint64_t aNowMs);
 		void  DynTransition(int aSkill, const std::string& aTo, DynCtx& aCtx, uint64_t aTimeMs) const;
 		void  DynStartOver(uint64_t aNowMs);
@@ -279,6 +283,7 @@ namespace rc
 		std::vector<uint64_t>                          LastAccept;   // per skill: last time it advanced the rotation
 		std::vector<uint64_t>                          LastSeen;     // per skill: last event of any kind
 		std::vector<uint64_t>                          LastCast;     // per skill: start of the most recent cast
+		std::vector<uint64_t>                          PrevCast;     // per skill: the cast before that, to undo one
 		std::vector<std::vector<uint64_t>>             CastTimes;    // per ammunition skill: its recent casts, oldest first
 		std::string                                    CurWeapon;    // weapon set believed to be in hand, "" = unknown
 		std::vector<float>                             LearnedCd;    // per skill: recharge seen between the player's casts

@@ -164,6 +164,17 @@ static bool                      SelfDown       = false;
 static uint32_t                  RtTarget       = 0;     // enemy the player last damaged (RealTime API id)
 static uint64_t                  LastKillMs     = 0;
 static RTAPI::RealTimeData*      RtData         = nullptr;
+static uint64_t                  RtCastAt       = 0;     // last cast start reported by the RealTime API
+static uint64_t                  RtCasts = 0, RtHealthEvents = 0, RtFailed = 0;
+
+// Boons on the player, from ArcDPS's (delayed) feed. Alacrity shortens every recharge, quickness every cast.
+static uint64_t                  BoonSeenAt     = 0;     // any boon event on the player: the feed carries them
+static uint64_t                  AlacrityUntil  = 0;
+static uint64_t                  QuicknessUntil = 0;
+
+// A short notice on the overlay: a cast that did not happen.
+static std::string               NoticeText;
+static uint64_t                  NoticeAt       = 0;
 
 // Cues (guarded by Mutex).
 static bool                      LowHealthNow   = false;
@@ -389,7 +400,7 @@ static void LoadSettings()
 			Settings.MaxHealth   = std::clamp(j.value("max_health", Settings.MaxHealth), 0, 100000);
 			Settings.BurstPct    = std::clamp(j.value("burst_pct", Settings.BurstPct), 10, 90);
 			// recharge learned by older versions could be wrong (duplicate feed, or inflated by slow play): start over once
-			if (j.value("learned_cd_rev", 1) >= 3 && j.contains("learned_cd") && j["learned_cd"].is_object())
+			if (j.value("learned_cd_rev", 1) >= 4 && j.contains("learned_cd") && j["learned_cd"].is_object())
 			{
 				for (auto file = j["learned_cd"].begin(); file != j["learned_cd"].end(); ++file)
 				{
@@ -499,7 +510,7 @@ static void SaveSettings()
 		j["dynamic_mode"] = Settings.DynamicMode;
 		j["max_health"]   = Settings.MaxHealth;
 		j["burst_pct"]    = Settings.BurstPct;
-		j["learned_cd_rev"] = 3; // 3: learning only ever lowers an estimate; older values could be inflated
+		j["learned_cd_rev"] = 4; // 4: stored without the alacrity factor, which is applied live
 		j["learned_cd"] = json::object();
 		for (const auto& file : Settings.LearnedCd)
 		{
@@ -892,7 +903,7 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 		PendingKeySkill = -1;
 	}
 	Engine.Lookahead     = Settings.Lookahead;
-	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f;
+	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f; // until boons are seen; then UpdateBoonsLocked decides
 	Engine.SkipRecharging = Settings.SkipRecharging;
 	if (Engine.DynamicWanted != Settings.DynamicMode)
 	{
@@ -964,7 +975,7 @@ static void NoteSlotEvidenceLocked(int aSkill, const std::string& aSlot, int aWe
 	if (score >= 3) { RemapSlotLocked(rot, skill, aSlot); }
 }
 
-static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, const char* aName, bool aIsBuff)
+static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, const char* aName, bool aIsBuff, bool aHitOnly = false)
 {
 	std::lock_guard<std::mutex> lock(Mutex);
 	uint64_t now = Now();
@@ -1026,7 +1037,7 @@ static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, con
 		}
 	}
 
-	rc::Match result = Engine.OnCombat(aId, now);
+	rc::Match result = Engine.OnCombat(aId, now, aHitOnly);
 	if (aIsBuff && result == rc::Match::None && !Settings.LogBuffs) { return; }
 	PushLog(aSource, aKind, aId, aName, result);
 }
@@ -1079,6 +1090,24 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 	if (!data || !data->ev) { return; }
 	ArcDPS::CombatEvent* ev = data->ev;
 	bool self = data->src && data->src->IsSelf;
+
+	// alacrity (30328) and quickness (1187) on the player, whoever applied them
+	if (ev->Buff && !ev->BuffDamage && !ev->IsStatechange && !ev->IsActivation && data->dst && data->dst->IsSelf &&
+		(ev->SkillID == 30328 || ev->SkillID == 1187))
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		uint64_t  now   = Now();
+		uint64_t& until = ev->SkillID == 30328 ? AlacrityUntil : QuicknessUntil;
+		BoonSeenAt = now;
+		if (ev->IsBuffRemove) { until = now; }
+		else
+		{
+			// the event carries the duration; this feed runs about 2.6s late
+			uint64_t duration = (uint64_t)std::clamp(ev->Value, 0, 30000);
+			uint64_t ends     = now + (duration > 2600 ? duration - 2600 : 0);
+			if (ends > until) { until = ends; }
+		}
+	}
 
 	if (ev->IsStatechange)
 	{
@@ -1161,7 +1190,9 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		return;
 	}
 	if (delayedCopy) { return; }
-	FeedCombat(aSource, "hit", ev->SkillID, data->skillname, false);
+	// When the RealTime API is reporting cast starts, a hit only confirms the cast it belongs to.
+	bool castsReported = RtCastAt && Now() - RtCastAt < 15000;
+	FeedCombat(aSource, "hit", ev->SkillID, data->skillname, false, castsReported);
 }
 
 static void OnArcLocal(void* aArgs) { OnArcEvent(aArgs, "arc-local"); }
@@ -1200,19 +1231,50 @@ static void OnRtSkillBegin(void* aArgs)
 	std::string name;
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
+		if (!RtSelfId)
+		{
+			// This addon may have loaded after the RealTime API announced the player's own agent. A cast of one of
+			// the rotation's skills right after a key press is the player's.
+			uint64_t pressed = 0;
+			for (int i = 0; i < kSlotCount; i++) { pressed = std::max(pressed, LastSlotPress[i]); }
+			if (ev->SourceID && Engine.IsKnownId(ev->SkillID) && pressed && Now() - pressed < 500) { RtSelfId = ev->SourceID; }
+		}
 		if (!RtSelfId || ev->SourceID != RtSelfId) { return; }
 		RtEventsSeen++;
+		RtCasts++;
+		RtCastAt = Now();
 		auto it = RtSkillNames.find(ev->SkillID);
 		if (it != RtSkillNames.end()) { name = it->second; }
 	}
 	FeedCombat("rtapi", "cast", ev->SkillID, name.c_str(), false);
 }
 
+// A cast the game refused or cut short. The press is not a cast: take it back and say why.
+static void OnRtCastFailed(void* aArgs, const char* aWhy)
+{
+	RTAPI::CombatEvent* ev = (RTAPI::CombatEvent*)aArgs;
+	if (!ev) { return; }
+	std::lock_guard<std::mutex> lock(Mutex);
+	if (!RtSelfId || ev->SourceID != RtSelfId) { return; }
+	RtFailed++;
+	uint64_t now = Now();
+	bool undone = ev->SkillID && Engine.CancelCast(ev->SkillID, now);
+	std::string name;
+	auto it = RtSkillNames.find(ev->SkillID);
+	if (it != RtSkillNames.end()) { name = it->second; }
+	PushLog("rtapi", "failed", ev->SkillID, (std::string(aWhy) + (name.empty() ? "" : ": " + name) + (undone ? " (cast taken back)" : "")).c_str(), rc::Match::None);
+	NoticeText = aWhy;
+	NoticeAt   = now;
+}
+static void OnRtOutOfRange(void* aArgs) { OnRtCastFailed(aArgs, "OUT OF RANGE"); }
+static void OnRtObstructed(void* aArgs) { OnRtCastFailed(aArgs, "OBSTRUCTED"); }
+
 static void OnRtHealth(void* aArgs)
 {
 	RTAPI::CombatHealthEvent* ev = (RTAPI::CombatHealthEvent*)aArgs;
 	if (!ev) { return; }
 	std::lock_guard<std::mutex> lock(Mutex);
+	RtHealthEvents++;
 
 	// a change to the player's own health: damage taken or healing received
 	if (RtSelfId && ev->Base.DestinationID == RtSelfId && ev->Health != 0.0f)
@@ -1772,6 +1834,10 @@ static void RenderOverlay()
 		{
 			ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.3f, 1.0f), "DOWNED - the rotation restarts when you are up");
 		}
+		else if (NoticeAt && now - NoticeAt < 1500)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.65f, 0.2f, 1.0f), "%s", NoticeText.c_str());
+		}
 		else if (LowHealthNow)
 		{
 			ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.25f, pulse), "%s", HealthAlertText.c_str());
@@ -1870,6 +1936,15 @@ static void SaveLearnedCooldownsLocked()
 		float& saved = Settings.LearnedCd[rot->File][rot->Skills[i].Key];
 		if (fabsf(saved - learned) > 0.05f) { saved = learned; MarkDirty(); }
 	}
+}
+
+// Caller must hold Mutex. Once the game has been seen reporting boons on the player, alacrity and quickness are
+// known instead of assumed: recharges and predicted cast times follow them.
+static void UpdateBoonsLocked(uint64_t aNow)
+{
+	if (!BoonSeenAt) { return; } // nothing seen yet: the "I usually have alacrity" setting stands
+	Engine.CooldownScale = aNow < AlacrityUntil ? 0.8f : 1.0f;
+	Engine.CastScale     = aNow < QuicknessUntil ? 0.67f : 1.0f;
 }
 
 static void PlayCue(snd::ECue aCue)
@@ -2230,6 +2305,7 @@ static void AddonRender()
 		// optional steps drop out while their skill recharges, and come back when it is ready
 		Engine.SettleSkips(now);
 
+		UpdateBoonsLocked(now);
 		UpdateCuesLocked(now);
 
 		// fight over: write the report, then line up the best first step for the next one
@@ -2499,7 +2575,15 @@ static void OptionsSmart(bool& aChanged)
 
 	if (ImGui::Checkbox("Skip skills that are still recharging", &Settings.SkipRecharging)) { aChanged = true; ReselectRotation = true; }
 	HelpMarker("If the next skill was used recently and is estimated to need more than 1.5s, the overlay moves on to the next one\ninstead of telling you to press it. Recharge is estimated from your own casts; the game does not report it.");
-	if (ImGui::Checkbox("I usually have alacrity (groups)", &Settings.AssumeAlacrity)) { aChanged = true; ReselectRotation = true; }
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (BoonSeenAt)
+		{
+			uint64_t t = Now();
+			ImGui::TextColored(ImVec4(0.5f, 1.0f, 0.55f, 1.0f), "Boons are being read: alacrity %s, quickness %s", t < AlacrityUntil ? "on" : "off", t < QuicknessUntil ? "on" : "off");
+		}
+	}
+	if (ImGui::Checkbox("I usually have alacrity (used until boons are read)", &Settings.AssumeAlacrity)) { aChanged = true; ReselectRotation = true; }
 	HelpMarker("The game does not tell addons real cooldowns, so they are estimated from when you cast.\nOff: estimates start at the listed recharge and get shorter as you are seen casting sooner.\nOn: they start 20% shorter, as with alacrity. If you turn this on without alacrity, skills show as ready too early.");
 
 	aChanged |= ImGui::Checkbox("Follow my key presses too", &Settings.KeyAdvance);
@@ -2595,6 +2679,12 @@ static std::string BuildDiagnosticsLocked()
 		}
 		out << "\n";
 	}
+	snprintf(line, sizeof(line), "realtime api: own agent %s, cast starts %llu, health events %llu, failed casts %llu\n",
+			 RtSelfId ? "known" : "not known yet", (unsigned long long)RtCasts, (unsigned long long)RtHealthEvents, (unsigned long long)RtFailed);
+	out << line;
+	snprintf(line, sizeof(line), "boons: %s, alacrity %s, quickness %s, recharge factor %.2f\n", BoonSeenAt ? "reported" : "not seen yet",
+			 now < AlacrityUntil ? "yes" : "no", now < QuicknessUntil ? "yes" : "no", Engine.CooldownScale);
+	out << line;
 	snprintf(line, sizeof(line), "damage taken last 4s: %.0f, health estimate: %s, full health setting: %d\n", BurstTaken,
 			 (EstHealthAt && Settings.MaxHealth > 0) ? "yes" : "no", Settings.MaxHealth);
 	out << line;
@@ -2776,6 +2866,8 @@ static void AddonLoad(AddonAPI_t* aApi)
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_BEGIN, OnRtSkillBegin);
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_HEALTH, OnRtHealth);
 	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
+	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_OUT_OF_RANGE, OnRtOutOfRange);
+	APIDefs->Events_Subscribe(EV_RTAPI_COMBAT_SKILL_OBSTRUCTED, OnRtObstructed);
 
 	APIDefs->WndProc_Register(OnWndProc);
 
@@ -2814,6 +2906,8 @@ static void AddonUnload()
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_BEGIN, OnRtSkillBegin);
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_HEALTH, OnRtHealth);
 	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_DEATH, OnRtDeath);
+	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_OUT_OF_RANGE, OnRtOutOfRange);
+	APIDefs->Events_Unsubscribe(EV_RTAPI_COMBAT_SKILL_OBSTRUCTED, OnRtObstructed);
 
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
