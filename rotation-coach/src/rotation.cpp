@@ -81,6 +81,9 @@ namespace rc
 				s.To       = j.value("to", std::string());
 				s.CdFixed  = j.value("cd_fixed", false);
 				s.DynCooldown = j.value("dyn_cd", 0.0f);
+				s.Group    = j.value("group", std::string());
+				s.CdShort  = j.value("cd_short", 0.0f);
+				s.ShortMaxGroups = j.value("cd_short_max_weapons", 1);
 
 				std::string detect = j.value("detect", std::string("combat"));
 				s.DetectMode = detect == "key" ? Detect::Key : detect == "both" ? Detect::Both : Detect::Combat;
@@ -143,7 +146,17 @@ namespace rc
 							entry.Note      = e.value("note", std::string());
 							entry.RecentSec = e.value("within", 6.0f);
 							entry.Once      = e.value("once", false);
+							entry.MinStanceSec = e.value("min_stance_s", 0.0f);
 							if (e.contains("after") && !find(e["after"].get<std::string>(), entry.NeedsRecent)) { return false; }
+							if (e.contains("needs_ready"))
+							{
+								for (const json& r : e["needs_ready"])
+								{
+									int ready = -1;
+									if (!find(r.get<std::string>(), ready)) { return false; }
+									entry.NeedsReady.push_back(ready);
+								}
+							}
 							if (e.contains("with"))
 							{
 								for (const json& w : e["with"])
@@ -159,6 +172,15 @@ namespace rc
 					Dyn[st.key()] = std::move(state);
 				}
 				if (!Dyn.count(DynStart)) { aError = "dynamic mode: 'start' must name one of the states"; return false; }
+				if (dyn.contains("weave"))
+				{
+					for (const json& w : dyn["weave"])
+					{
+						int weave = -1;
+						if (!find(w.get<std::string>(), weave)) { return false; }
+						DynWeave.push_back(weave);
+					}
+				}
 			}
 
 			if (!ParseSteps(root.value("opener", json()), index, Opener, aError)) { return false; }
@@ -278,6 +300,7 @@ namespace rc
 			DState  = Rot->DynStart;
 			DWeapon = Rot->DynStart;
 			std::fill(DUsed.begin(), DUsed.end(), false);
+			DGroups.clear();
 			Replan(PlanAt);
 		}
 	}
@@ -296,16 +319,19 @@ namespace rc
 	float Engine::Remaining(int aSkill, uint64_t aNowMs) const
 	{
 		if (!Rot || aSkill < 0 || (size_t)aSkill >= LastCast.size()) { return 0.0f; }
-		return RemainingAt(aSkill, aNowMs, LastCast);
+		return RemainingAt(aSkill, aNowMs, LastCast, DVisitGroups);
 	}
 
 	// Estimated seconds until the skill is ready at aTimeMs, given when each skill was (or will have been) cast.
-	float Engine::RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast) const
+	float Engine::RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast, int aVisitGroups) const
 	{
 		const Skill& skill = Rot->Skills[aSkill];
 		float    base     = BaseCooldown(aSkill);
 		if (base <= 0.0f) { return 0.0f; }
 		float    cooldown = skill.CdFixed ? base : EffectiveCooldown(aSkill);
+		// Enter Radiant Forge: half the recharge after a visit that used at most one radiant weapon
+		if (aVisitGroups < 0) { aVisitGroups = DVisitGroups; }
+		if (skill.CdShort > 0.0f && aVisitGroups <= skill.ShortMaxGroups) { cooldown *= skill.CdShort / base; }
 		uint64_t from     = aLastCast[skill.CdFrom >= 0 ? skill.CdFrom : aSkill];
 		if (!from) { return 0.0f; }
 		float elapsed = aTimeMs > from ? (float)(aTimeMs - from) / 1000.0f : 0.0f;
@@ -319,12 +345,27 @@ namespace rc
 		return IsDynamic() ? skill.DynCooldown : 0.0f;
 	}
 
+	// The recharges learned so far say whether the player has alacrity: all near the listed value means none, all
+	// near 80% means alacrity. That is a better guess for the skills not learned yet than a fixed assumption.
+	float Engine::LearnedScale() const
+	{
+		std::vector<float> ratios;
+		for (size_t i = 0; i < LearnedCd.size(); i++)
+		{
+			float base = Rot->Skills[i].Cooldown > 0.0f ? Rot->Skills[i].Cooldown : (IsDynamic() ? Rot->Skills[i].DynCooldown : 0.0f);
+			if (LearnedCd[i] > 0.0f && base > 0.0f) { ratios.push_back(LearnedCd[i] / base); }
+		}
+		if (ratios.size() < 3) { return CooldownScale; }
+		std::sort(ratios.begin(), ratios.end());
+		return std::clamp(ratios[ratios.size() / 2], 0.75f, 1.0f);
+	}
+
 	float Engine::EffectiveCooldown(int aSkill) const
 	{
 		if (!Rot || aSkill < 0 || (size_t)aSkill >= LearnedCd.size()) { return 0.0f; }
 		float base = BaseCooldown(aSkill);
 		if (base <= 0.0f) { return 0.0f; }
-		return LearnedCd[aSkill] > 0.0f ? LearnedCd[aSkill] : base * CooldownScale;
+		return LearnedCd[aSkill] > 0.0f ? LearnedCd[aSkill] : base * LearnedScale();
 	}
 
 	// Remembers when a skill was cast, for the cooldown estimate. Repeat events of one cast (extra hits,
@@ -343,12 +384,10 @@ namespace rc
 				if (own && base > 0.0f && LastCast[skill])
 				{
 					float gap     = (float)(aNowMs - LastCast[skill]) / 1000.0f;
-					float current = LearnedCd[skill] > 0.0f ? LearnedCd[skill] : base;
-					// a cast the game confirmed may correct the estimate further down than a key press may
-					if (gap >= base * (aConfirmed ? 0.5f : 0.6f) && gap <= base * 1.05f && gap <= current * 1.15f)
-					{
-						LearnedCd[skill] = (LearnedCd[skill] <= 0.0f || gap < current) ? gap : current * 0.7f + gap * 0.3f;
-					}
+					// Two casts this far apart prove the recharge is no longer than the gap. The gap only ever lowers the
+					// estimate: someone who waits for the overlay would otherwise teach it their own slowness.
+					float current = EffectiveCooldown(skill);
+					if (gap >= base * (aConfirmed ? 0.5f : 0.6f) && gap < current) { LearnedCd[skill] = gap; }
 				}
 				LastCast[skill] = aNowMs;
 				Unseen[skill]   = 0;
@@ -361,10 +400,13 @@ namespace rc
 	}
 
 	// What stance a cast leaves the player in.
-	void Engine::DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed) const
+	void Engine::DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed,
+							   std::vector<std::string>& aGroups, int& aVisitGroups, uint64_t aTimeMs, uint64_t& aSince) const
 	{
 		const Skill& skill = Rot->Skills[aSkill];
 		std::string  next  = aState;
+		if (!skill.Group.empty() && std::find(aGroups.begin(), aGroups.end(), skill.Group) == aGroups.end()) { aGroups.push_back(skill.Group); }
+		if (skill.To == "weapon") { aVisitGroups = (int)aGroups.size(); } // leaving the kit: remember how many of its weapons were used
 		if (skill.To == "weapon") { next = aWeapon; }
 		else if (skill.To == "other")
 		{
@@ -380,6 +422,8 @@ namespace rc
 		{
 			aState = next;
 			std::fill(aUsed.begin(), aUsed.end(), false);
+			aGroups.clear();
+			aSince = aTimeMs;
 		}
 		if (IsWeaponSet(aState)) { aWeapon = aState; }
 		aUsed[aSkill] = true;
@@ -395,6 +439,9 @@ namespace rc
 
 		std::string           state  = DState, weapon = DWeapon;
 		std::vector<bool>     used   = DUsed;
+		std::vector<std::string> groups = DGroups;
+		int                   visit  = DVisitGroups;
+		uint64_t              since  = DSince;
 		std::vector<uint64_t> last   = LastCast;
 		uint64_t              t      = aNowMs;
 		int                   fillers = 0;
@@ -418,7 +465,11 @@ namespace rc
 					if (!before || t < before || (float)(t - before) > entry.RecentSec * 1000.0f) { continue; }
 					if (last[entry.Skill] >= before) { continue; } // already used since: a follow-up fires once per lead-in
 				}
-				float left = RemainingAt(entry.Skill, t, last);
+				if (entry.MinStanceSec > 0.0f && (t < since || (float)(t - since) < entry.MinStanceSec * 1000.0f)) { continue; }
+				bool worthIt = true;
+				for (int needed : entry.NeedsReady) { worthIt &= RemainingAt(needed, t, last, visit) <= 1.0f; }
+				if (!worthIt) { continue; }
+				float left = RemainingAt(entry.Skill, t, last, visit);
 				// A higher priority that is back within a second is worth the short wait over taking a lower one.
 				if (left <= 1.0f) { pick = &entry; pickWait = left; break; }
 				if (left < wait) { wait = left; soonest = &entry; }
@@ -433,11 +484,12 @@ namespace rc
 				t += (uint64_t)(pickWait * 1000.0f);
 				fillers = 0;
 			}
-			else if (!soonest) { break; } // nothing left to do in this stance
-			else if (stance.Filler >= 0 && fillers < 3)
+			else if (!soonest && stance.Filler < 0) { break; } // nothing left to do in this stance, and nothing to fill with
+			else if (stance.Filler >= 0 && (fillers < 3 || !soonest))
 			{
-				skill = stance.Filler; // auto attack while everything recharges
+				skill = stance.Filler; // auto attack while everything recharges, or until a condition is met
 				fillers++;
+				if (fillers > 12) { break; }
 			}
 			else if (Plan.empty())
 			{
@@ -457,12 +509,20 @@ namespace rc
 			step.Skill = skill;
 			step.With  = with;
 			step.Note  = note;
+			// instants that are ready ride along with whatever is cast next
+			for (int weave : Rot->DynWeave)
+			{
+				if (step.With.size() >= 4 || weave == skill) { continue; }
+				if (std::find(step.With.begin(), step.With.end(), weave) != step.With.end()) { continue; }
+				if (RemainingAt(weave, t, last, visit) <= 0.5f) { step.With.push_back(weave); }
+			}
+			for (int instant : step.With) { last[instant] = t; }
 			Plan.push_back(step);
 
 			last[skill] = t;
 			for (int reset : Rot->Skills[skill].Resets) { last[reset] = 0; }
 			t += (uint64_t)(std::max(0.1f, Rot->Skills[skill].Cast) * 1000.0f);
-			DynTransition(skill, state, weapon, used);
+			DynTransition(skill, state, weapon, used, groups, visit, t, since);
 		}
 	}
 
@@ -473,7 +533,7 @@ namespace rc
 		if (IsDynamic())
 		{
 			PrevStep = aDone;
-			DynTransition(aDone.Skill, DState, DWeapon, DUsed);
+			DynTransition(aDone.Skill, DState, DWeapon, DUsed, DGroups, DVisitGroups, aNowMs, DSince);
 			if (IsWeaponSet(DWeapon)) { CurWeapon = DWeapon; }
 			Replan(aNowMs);
 		}
@@ -507,7 +567,7 @@ namespace rc
 			if (!PendingPress[s] || aNowMs - PendingPress[s] < 2500) { continue; }
 			uint64_t pressed = PendingPress[s];
 			PendingPress[s] = 0;
-			if (++KeyMisses[s] >= 3)
+			if (Rot->Skills[s].DetectMode != Detect::Combat && ++KeyMisses[s] >= 3)
 			{
 				// three in a row: the reports have stopped coming (different game mode?), trust the key again
 				EventConfirmed[s] = false;
@@ -556,6 +616,7 @@ namespace rc
 		{
 			// A new target keeps the stance the player is in; the end of a fight goes back to the starting one.
 			if (aFromTop || !Rot->Dyn.count(DState)) { DState = Rot->DynStart; DWeapon = Rot->DynStart; }
+			if (aFromTop) { DSince = aNowMs; }
 			std::fill(DUsed.begin(), DUsed.end(), false);
 			PrevPos = -1;
 			LastAdvance = aNowMs;
@@ -763,6 +824,7 @@ namespace rc
 		std::vector<int> skills;
 		for (int skill : it->second)
 		{
+			PendingPress[skill] = 0; // whatever was pressed for it, it happened
 			bool needsKey = aSkillId != ID_WEAPON_SWAP && OwnKey[skill] && KeySeen[skill];
 			if (needsKey && aNowMs - LastKey[skill] > 2500) { continue; }
 			if (needsKey)
@@ -792,6 +854,11 @@ namespace rc
 			const Skill& skill = Rot->Skills[step->Skill];
 			if (skill.DetectMode == Detect::Key) { continue; }
 			if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
+			// its key already moved the rotation on for this cast; the hit that follows confirms it, nothing more
+			if (OwnKey[step->Skill] && KeySeen[step->Skill] && LastAccept[step->Skill] >= LastKey[step->Skill] && aNowMs - LastKey[step->Skill] <= 2500)
+			{
+				return Match::Duplicate;
+			}
 
 			LastAccept[step->Skill] = aNowMs;
 			Step done = *step;
@@ -809,7 +876,7 @@ namespace rc
 			{
 				if (Rot->Skills[skill].DetectMode != Detect::Key && (Rot->Dyn.count(Rot->Skills[skill].Set) || !Rot->Skills[skill].To.empty()))
 				{
-					DynTransition(skill, DState, DWeapon, DUsed);
+					DynTransition(skill, DState, DWeapon, DUsed, DGroups, DVisitGroups, aNowMs, DSince);
 				}
 			}
 			if (IsWeaponSet(DWeapon)) { CurWeapon = DWeapon; }
@@ -822,6 +889,17 @@ namespace rc
 	Match Engine::OnKey(const std::string& aSlot, uint64_t aNowMs)
 	{
 		if (!Rot || aSlot.empty()) { return Match::None; }
+
+		// The expected weapon skill looked ready and its key was pressed. If no hit follows, it was not ready after
+		// all, and the estimate gets longer (see ExpirePresses). This is what keeps optimistic estimates honest.
+		{
+			int expected = ExpectedSkillForSlot(aSlot);
+			if (expected >= 0 && Rot->Skills[expected].DetectMode == Detect::Combat && BaseCooldown(expected) > 0.0f &&
+				LastCast[expected] && Remaining(expected, aNowMs) <= 0.3f && !PendingPress[expected])
+			{
+				PendingPress[expected] = aNowMs;
+			}
+		}
 
 		// A skill with a key of its own (virtues, utilities, the elite) starts recharging when that key is pressed,
 		// whether or not the rotation is asking for it right now. Pressing it while it recharges does nothing in
@@ -853,7 +931,8 @@ namespace rc
 			{
 				if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
 				LastAccept[step->Skill] = aNowMs;
-				if (!EventConfirmed[step->Skill]) { NoteCast({ step->Skill }, aNowMs); }
+				// in dynamic mode the press must start the recharge at once, or the plan would offer the skill again
+				if (!EventConfirmed[step->Skill] || IsDynamic()) { NoteCast({ step->Skill }, aNowMs); }
 				Step done = *step;
 				RecordAdvance(Pos, p, aNowMs);
 				AdvanceTo(p + 1, aNowMs);

@@ -23,7 +23,7 @@
     "hammer_4a": { "name": "Staggering Blow", "slot": "w4", "set": "hammer", "cd": 18, "ids": [ 14359 ], "icon": "1E4BD7F1F66B0F2406252467804878E3365F292D/103085.png" },
     "f1_hammer": { "name": "Earthshaker", "slot": "f1", "set": "hammer", "ids": [ 14387, 14512, 40601 ], "detect": "both", "icon": "B8D91A691871E4EA40645E2DE8F0452643263E9E/103181.png", "dyn_cd": 8 },
     "hammer_2a": { "name": "Fierce Blow", "slot": "w2", "set": "hammer", "ids": [ 14386 ], "icon": "02B0015D214FCAA0241650DFC46D933CEEEE6018/104115.png", "dyn_cd": 6 },
-    "hammer_5a": { "name": "Backbreaker", "slot": "w5", "set": "hammer", "cd": 25, "ids": [ 14511 ], "icon": "3FB1611D020DAE0C082558D346BBF91148E2E223/103086.png" },
+    "hammer_5a": { "name": "Backbreaker", "slot": "w5", "set": "hammer", "cd": 25, "ids": [ 14511 ], "icon": "3FB1611D020DAE0C082558D346BBF91148E2E223/103086.png", "resets": [ "hammer_2a" ] },
     "hammer_3a": { "name": "Hammer Shock", "slot": "w3", "set": "hammer", "cd": 8, "ids": [ 14482 ], "icon": "D378332B719ED07509EABBCDA3D96C5ABFC116D6/103256.png" },
     "swap": { "name": "Weapon Swap", "slot": "swap", "set": "swap", "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": [ "weapon_swap" ], "detect": "both", "icon": "" },
     "f1_dagger": { "name": "Breaching Strike", "slot": "f1", "set": "dagger", "ids": [ 45252, 69297, 69433 ], "detect": "both", "icon": "48B836AE01C6EC0D0A0A0680D23834960D556A7E/1770661.png", "dyn_cd": 8 },
@@ -78,30 +78,36 @@
     { "skill": "swap", "line_end": true }
   ],
   "dynamic": {
+    "_help": [
+      "Snow Crows / MetaBattle (Hammer + Dagger/Mace): one burst (F1) per weapon visit. Hammer opens with Earthshaker,",
+      "Staggering Blow whenever it is up and before Bull's Charge, Backbreaker then Fierce Blow again.",
+      "Dagger/Mace: Crushing Blow, Tremor, Breaching Strike, Disrupting Stab, then auto attacks until the swap.",
+      "Not modelled: adrenaline (F1 is offered by recharge alone) and Full Counter, which is reactive."
+    ],
     "start": "hammer",
     "states": {
       "hammer": {
+        "filler": "auto_hammer",
         "priority": [
-          { "skill": "bull_s_charge" },
-          { "skill": "hammer_4a" },
           { "skill": "f1_hammer" },
-          { "skill": "hammer_2a" },
-          { "skill": "hammer_5a" },
+          { "skill": "hammer_4a", "note": "Before Bull's Charge when both are up" },
+          { "skill": "bull_s_charge" },
           { "skill": "hammer_3a" },
-          { "skill": "swap" }
-        ],
-        "filler": "auto_hammer"
+          { "skill": "hammer_2a" },
+          { "skill": "hammer_5a", "note": "Recharges Fierce Blow" },
+          { "skill": "swap", "min_stance_s": 5 }
+        ]
       },
       "dagger": {
+        "filler": "auto_dagger",
         "priority": [
-          { "skill": "f1_dagger" },
-          { "skill": "dagger_2a" },
           { "skill": "dagger_4a" },
           { "skill": "dagger_5a" },
+          { "skill": "f1_dagger" },
           { "skill": "dagger_3a" },
-          { "skill": "swap" }
-        ],
-        "filler": "auto_dagger"
+          { "skill": "swap", "min_stance_s": 6 },
+          { "skill": "dagger_2a" }
+        ]
       }
     }
   },

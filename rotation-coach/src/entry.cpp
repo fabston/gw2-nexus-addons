@@ -385,8 +385,8 @@ static void LoadSettings()
 			Settings.DynamicMode = j.value("dynamic_mode", Settings.DynamicMode);
 			Settings.MaxHealth   = std::clamp(j.value("max_health", Settings.MaxHealth), 0, 100000);
 			Settings.BurstPct    = std::clamp(j.value("burst_pct", Settings.BurstPct), 10, 90);
-			// recharge learned before 0.4.5 could come from the delayed duplicate feed: start over once
-			if (j.value("learned_cd_rev", 1) >= 2 && j.contains("learned_cd") && j["learned_cd"].is_object())
+			// recharge learned by older versions could be wrong (duplicate feed, or inflated by slow play): start over once
+			if (j.value("learned_cd_rev", 1) >= 3 && j.contains("learned_cd") && j["learned_cd"].is_object())
 			{
 				for (auto file = j["learned_cd"].begin(); file != j["learned_cd"].end(); ++file)
 				{
@@ -496,7 +496,7 @@ static void SaveSettings()
 		j["dynamic_mode"] = Settings.DynamicMode;
 		j["max_health"]   = Settings.MaxHealth;
 		j["burst_pct"]    = Settings.BurstPct;
-		j["learned_cd_rev"] = 2;
+		j["learned_cd_rev"] = 3; // 3: learning only ever lowers an estimate; older values could be inflated
 		j["learned_cd"] = json::object();
 		for (const auto& file : Settings.LearnedCd)
 		{
@@ -1039,7 +1039,7 @@ static void OnTargetKilled(const char* aSource)
 {
 	std::lock_guard<std::mutex> lock(Mutex);
 	uint64_t now = Now();
-	if (now - LastKillMs < 500) { return; } // both event sources may report the same kill
+	if (now - LastKillMs < 4000) { return; } // the same kill can arrive on the fast feed and again ~2.6s later on the slow one
 	LastKillMs = now;
 	LogStateLocked(aSource, "state", "Target killed");
 	if (Settings.RestartOnKill && Engine.Started()) { Engine.SmartRestart(now); }
@@ -1067,6 +1067,7 @@ static void NoteDamageTakenLocked(float aAmount)
 // can advance the rotation a second time and teach a recharge of 2.6s. While the local feed is alive, hits from
 // the area feed are therefore ignored; it is still used for kills and state changes, which only it carries.
 static uint64_t ArcLocalAt = 0;
+static uint64_t IncomingLocalAt = 0; // last hit on the player seen on the fast feed
 
 static void OnArcEvent(void* aArgs, const char* aSource)
 {
@@ -1114,11 +1115,21 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 	if (!self)
 	{
 		// a hit on the player from someone else, on the fast feed: direct damage that landed
-		bool hitMe = data->dst && data->dst->IsSelf && !ev->IsActivation && !ev->IsBuffRemove && !ev->Buff && strcmp(aSource, "arc-local") == 0;
-		if (hitMe && ev->Result <= ArcDPS::CBTR_GLANCE && ev->Value != 0)
+		bool hitMe = data->dst && data->dst->IsSelf && !ev->IsActivation && !ev->IsBuffRemove && !ev->Buff;
+		if (hitMe)
 		{
+			bool local = strcmp(aSource, "arc-local") == 0;
 			std::lock_guard<std::mutex> lock(Mutex);
-			NoteDamageTakenLocked((float)abs(ev->Value));
+			if (local) { IncomingLocalAt = Now(); }
+			// count each hit once: from the fast feed if it carries hits on the player, otherwise from the slow one
+			bool count = local || !IncomingLocalAt || Now() - IncomingLocalAt > 20000;
+			if (count && ev->Result <= ArcDPS::CBTR_GLANCE && ev->Value != 0) { NoteDamageTakenLocked((float)abs(ev->Value)); }
+			if (count)
+			{
+				char text[96];
+				snprintf(text, sizeof(text), "%s (%d, result %d)", data->skillname ? data->skillname : "hit", (int)ev->Value, (int)ev->Result);
+				PushLog(aSource, "taken", ev->SkillID, text, rc::Match::None);
+			}
 		}
 		return;
 	}

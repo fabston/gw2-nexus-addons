@@ -17,16 +17,16 @@
     "hammer_1b": { "name": "Hammer Bash", "slot": "w1", "set": "hammer", "ids": [ 9160 ], "icon": "18AE09A5E9424FAA35EFA33BB903A1062ACEF354/103160.png" },
     "hammer_1c": { "name": "Symbol of Protection", "slot": "w1", "set": "hammer", "ids": [ 9161 ], "icon": "E56B3804B2F82E3256A82318E537D024DC57E271/103161.png" },
     "f1": { "name": "Radiant Justice", "slot": "f1", "set": "instant", "cd": 20, "ids": [ 78837 ], "detect": "both", "icon": "4AA777300AE7D0681907353CA69FBAFD7E649253/3713157.png", "cast": 0.1 },
-    "enter_forge": { "name": "Enter Radiant Forge", "slot": "f4", "set": "forge", "ids": [ 77073 ], "detect": "both", "icon": "C64AE4AF57E83451F763B80C125410773909730A/3680147.png", "cast": 0.1, "to": "forge", "cd": 10, "cd_from": "exit_forge" },
+    "enter_forge": { "name": "Enter Radiant Forge", "slot": "f4", "set": "forge", "ids": [ 77073 ], "detect": "both", "icon": "C64AE4AF57E83451F763B80C125410773909730A/3680147.png", "cast": 0.1, "to": "forge", "cd": 10, "cd_from": "exit_forge", "cd_short": 5 },
     "exit_forge": { "name": "Exit Radiant Forge", "slot": "f4", "set": "forge", "ids": [ 76616 ], "detect": "both", "icon": "72EAE7EF5A1F5CBBD815618094F40A3D01A2FB11/3680146.png", "cast": 0.1, "to": "weapon" },
-    "forge_2a": { "name": "Dazzling Hammer", "slot": "w2", "set": "forge", "ids": [ 77339 ], "icon": "4ECA0C916F5D54C3C12AC135AB5A1E2D4BC792E5/3680142.png", "dyn_cd": 7 },
-    "forge_2b": { "name": "Shining Spin", "slot": "w2", "set": "forge", "ids": [ 76910 ], "icon": "2E5878CE9AFA2634D7F6DBAB10389D20C1BFF75E/3680143.png" },
-    "forge_3a": { "name": "Luminous Staff", "slot": "w3", "set": "forge", "ids": [ 76708 ], "icon": "06BD9362B2F9FAE403181D0F9BE96A12664C22CA/3680148.png", "dyn_cd": 15 },
-    "forge_3b": { "name": "Restorative Glow", "slot": "w3", "set": "forge", "ids": [ 77136 ], "icon": "9B72587791FE50B415B94BE92AA9050F43F6A848/3680149.png" },
-    "forge_4a": { "name": "Gleaming Blade", "slot": "w4", "set": "forge", "ids": [ 76924 ], "icon": "79B0DCC5E4A0A8BBE04AC0024D01A0F36D0B0C79/3680151.png", "dyn_cd": 15 },
-    "forge_4b": { "name": "Lucent Thrust", "slot": "w4", "set": "forge", "ids": [ 77366 ], "icon": "1967D3BD670E976B0B554AAE3C0E070E0BF672D8/3680150.png" },
-    "forge_5a": { "name": "Radiant Bulwark", "slot": "w5", "set": "forge", "ids": [ 77197 ], "icon": "06735858B4DE086359A7DB1D4B2B650F97D7DD03/3680144.png", "dyn_cd": 25 },
-    "forge_5b": { "name": "Brilliant Slam", "slot": "w5", "set": "forge", "ids": [ 76978 ], "icon": "BAD4D149039913DCF7FA724D4BFE9C9EB17E68D5/3680145.png" },
+    "forge_2a": { "name": "Dazzling Hammer", "slot": "w2", "set": "forge", "ids": [ 77339 ], "icon": "4ECA0C916F5D54C3C12AC135AB5A1E2D4BC792E5/3680142.png", "dyn_cd": 7, "group": "hammer" },
+    "forge_2b": { "name": "Shining Spin", "slot": "w2", "set": "forge", "ids": [ 76910 ], "icon": "2E5878CE9AFA2634D7F6DBAB10389D20C1BFF75E/3680143.png", "group": "hammer" },
+    "forge_3a": { "name": "Luminous Staff", "slot": "w3", "set": "forge", "ids": [ 76708 ], "icon": "06BD9362B2F9FAE403181D0F9BE96A12664C22CA/3680148.png", "dyn_cd": 15, "group": "staff" },
+    "forge_3b": { "name": "Restorative Glow", "slot": "w3", "set": "forge", "ids": [ 77136 ], "icon": "9B72587791FE50B415B94BE92AA9050F43F6A848/3680149.png", "group": "staff" },
+    "forge_4a": { "name": "Gleaming Blade", "slot": "w4", "set": "forge", "ids": [ 76924 ], "icon": "79B0DCC5E4A0A8BBE04AC0024D01A0F36D0B0C79/3680151.png", "dyn_cd": 15, "group": "sword" },
+    "forge_4b": { "name": "Lucent Thrust", "slot": "w4", "set": "forge", "ids": [ 77366 ], "icon": "1967D3BD670E976B0B554AAE3C0E070E0BF672D8/3680150.png", "group": "sword" },
+    "forge_5a": { "name": "Radiant Bulwark", "slot": "w5", "set": "forge", "ids": [ 77197 ], "icon": "06735858B4DE086359A7DB1D4B2B650F97D7DD03/3680144.png", "dyn_cd": 25, "group": "shield" },
+    "forge_5b": { "name": "Brilliant Slam", "slot": "w5", "set": "forge", "ids": [ 76978 ], "icon": "BAD4D149039913DCF7FA724D4BFE9C9EB17E68D5/3680145.png", "group": "shield" },
     "auto_hammer": { "name": "Hammer auto attack", "slot": "w1", "set": "hammer", "cast": 0.6, "dedupe_ms": 300, "ids": [ 9159, 9160, 9161 ], "icon": "CDDCE227F218D8F1AFD49F46C57991E49666D964/103159.png" },
     "heal": { "name": "Resolute Stance", "slot": "heal", "set": "instant", "cd": 30, "ids": [ 76621 ], "detect": "both", "icon": "C0267DCD064328C6C4CF33CF08714FB1DC1171BC/3680141.png" }
   },
@@ -65,14 +65,21 @@
     { "skill": "exit_forge", "line_end": true }
   ],
   "dynamic": {
+    "_help": [
+      "Support builds enter the Forge whenever it is ready: every radiant weapon equipped gives alacrity.",
+      "Order is GuildJen's full combo, 2 2 > 3 3 > 4 4 > 5 5, using whatever has recharged. F1 off cooldown, before the Forge.",
+      "Other guides end on the Staff for its healing bonus instead; move forge_3a / forge_3b last for that."
+    ],
     "start": "hammer",
+    "weave": [
+      "f1"
+    ],
     "states": {
       "hammer": {
+        "filler": "auto_hammer",
         "priority": [
-          { "skill": "f1" },
-          { "skill": "enter_forge" }
-        ],
-        "filler": "auto_hammer"
+          { "skill": "enter_forge", "needs_ready": [ "forge_2a" ] }
+        ]
       },
       "forge": {
         "priority": [
@@ -85,8 +92,7 @@
           { "skill": "forge_5a" },
           { "skill": "forge_5b", "after": "forge_5a", "within": 5 },
           { "skill": "exit_forge" }
-        ],
-        "per_visit": true
+        ]
       }
     }
   },

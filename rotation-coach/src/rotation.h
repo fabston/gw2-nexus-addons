@@ -39,6 +39,9 @@ namespace rc
 		int                   CdFrom     = -1;    // recharge counts from this other skill's cast (Enter Forge <- Exit Forge)
 		bool                  CdFixed    = false; // recharge is not shortened by alacrity (weapon swap)
 		float                 DynCooldown = 0.0f; // recharge used only by dynamic mode, where every skill needs one
+		std::string           Group;              // which kit weapon it belongs to (Radiant Forge: hammer, staff, sword, shield)
+		float                 CdShort    = 0.0f;  // shorter recharge when the last kit visit used at most ShortMaxGroups weapons
+		int                   ShortMaxGroups = 1;
 	};
 
 	struct Step
@@ -67,6 +70,8 @@ namespace rc
 		std::vector<int> With;               // instants pressed during it
 		int              NeedsRecent = -1;   // only right after this other skill (combos, second half of a flip skill)
 		bool             Once        = false; // once per visit to the stance (skills with no known recharge)
+		std::vector<int> NeedsReady;          // only worth doing while these skills are ready (Enter Forge <- Dazzling Hammer)
+		float            MinStanceSec = 0.0f; // only after this long in the stance (do not swap straight back)
 		float            RecentSec   = 6.0f;
 		std::string      Note;
 	};
@@ -101,6 +106,7 @@ namespace rc
 		Alert              LowHealth;
 		std::map<std::string, DynState> Dyn; // stance name (= skill 'set') -> priorities; empty = no dynamic mode
 		std::string        DynStart;         // stance a fight starts in
+		std::vector<int>   DynWeave;         // instants to press whenever they are ready, whatever else is happening
 		bool HasDynamic() const { return !Dyn.empty(); }
 		std::vector<uint32_t>    Maps;     // prefer this rotation on these map IDs
 		std::vector<std::string> MapTypes; // ... or these kinds of map: instance, open, wvw, pvp
@@ -215,10 +221,12 @@ namespace rc
 		void  RecordAdvance(size_t aOldPos, size_t aMatchedPos, uint64_t aNowMs);
 		// Returns the skills for which this was a new cast (not a later hit or tick of one already counted).
 		std::vector<int> NoteCast(const std::vector<int>& aSkills, uint64_t aNowMs, bool aConfirmed = false);
-		float RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast) const;
+		float RemainingAt(int aSkill, uint64_t aTimeMs, const std::vector<uint64_t>& aLastCast, int aVisitGroups = -1) const;
 		float BaseCooldown(int aSkill) const; // the file's recharge, or the dynamic-only one while dynamic mode is on
+		float LearnedScale() const;           // how the player's learned recharges compare with the listed ones (alacrity or not)
 		void  Replan(uint64_t aNowMs);
-		void  DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed) const;
+		void  DynTransition(int aSkill, std::string& aState, std::string& aWeapon, std::vector<bool>& aUsed,
+							std::vector<std::string>& aGroups, int& aVisitGroups, uint64_t aTimeMs, uint64_t& aSince) const;
 		void  AfterAdvance(const Step& aDone, uint64_t aNowMs);
 		void  ExpirePresses(uint64_t aNowMs);
 		void  NoteWeapon(const Step& aDone);
@@ -250,6 +258,9 @@ namespace rc
 		std::string                                    DState;       // stance the player is in
 		std::string                                    DWeapon;      // weapon stance to return to from a kit
 		std::vector<bool>                              DUsed;        // per skill: used during this visit to the stance
+		std::vector<std::string>                       DGroups;      // kit weapons used during this visit
+		int                                            DVisitGroups = 99; // ... and how many the last finished kit visit used
+		uint64_t                                       DSince = 0;        // when the current stance was entered
 		std::vector<Step>                              Plan;         // predicted steps, Plan[0] = now
 		Step                                           PrevStep;     // the step done last
 		uint64_t                                       PlanAt = 0;

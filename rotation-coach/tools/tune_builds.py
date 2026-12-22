@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Applies researched priorities to the rotation files that make_rotation.py generated.
+
+make_rotation.py ranks skills by where a guide first uses them. For the builds below, benchmark guides
+(Snow Crows, MetaBattle, Hardstuck) publish real priority lists, and the wiki gives the mechanics. This script
+rewrites the 'dynamic' block of those files accordingly. Run it after regenerating them:
+
+    python3 tools/tune_builds.py rotations
+
+Sources, read 2026-12-22:
+  Dragonhunter  snowcrows.com/builds/raids/guardian/power-dragonhunter-radiance-longbow-greatsword
+                metabattle.com/wiki/Build:Dragonhunter_-_Power_DPS, hardstuck.gg/gw2/builds/guardian/power-dragonhunter
+  Spellbreaker  snowcrows.com/builds/raids/warrior/power-spellbreaker-hammer-dagger-mace
+                metabattle.com/wiki/Build:Spellbreaker_-_Power_DPS
+  Luminary      wiki.guildwars2.com (Radiant_Forge, Luminary, Radiant_Armaments),
+                snowcrows.com heal-alacrity-luminary, metabattle.com Luminary_-_Alacrity_Support_Healer
+"""
+import json
+import os
+import re
+import sys
+
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def save(path, data):
+    text = json.dumps(data, indent=2)
+    text = re.sub(r"\{\n\s+(\"(?:name|skill)\"[^{}]*?)\n\s+\}", lambda m: "{ " + re.sub(r"\s*\n\s*", " ", m.group(1)) + " }", text)
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(text + "\n")
+
+
+def dragonhunter(rot):
+    skills = rot["skills"]
+    # Deflecting Shot is in every benchmark priority list; the GuildJen text never mentions it.
+    skills.setdefault("longbow_3a", {"name": "Deflecting Shot", "slot": "w3", "set": "longbow", "dyn_cd": 10, "ids": [29630],
+                                     "icon": "71415F58F7FF445672ADA1DA7BC12576E7FA557B/1012871.png"})
+    # Zealous Blade (in this build): greatsword skills recharge 20% faster.
+    for key, seconds in (("greatsword_2a", 6.4), ("greatsword_3a", 8), ("greatsword_4a", 9.6), ("greatsword_5a", 20)):
+        skills[key].pop("cd", None)
+        skills[key]["dyn_cd"] = seconds
+    rot["dynamic"] = {
+        "_help": [
+            "Snow Crows / Hardstuck priority: Procession of Blades, Spear of Justice (F1), the symbol, the 2 skill, the 3 skill;",
+            "fill with auto attacks and the remaining skills; weapon swap after the second symbol / second Leap of Faith.",
+            "Not modelled: lining fillers up with Big Game Hunter and the relic buff, and Dragon's Maw for relic upkeep."
+        ],
+        "start": "longbow",
+        "states": {
+            "longbow": {
+                "filler": "auto_longbow",
+                "priority": [
+                    {"skill": "procession_of_blades"},
+                    {"skill": "f1"},
+                    {"skill": "longbow_4a"},
+                    {"skill": "longbow_2a"},
+                    {"skill": "longbow_3a"},
+                    {"skill": "swap", "min_stance_s": 9, "note": "After the second Symbol of Energy"},
+                    {"skill": "sword_of_justice", "once": True},
+                    {"skill": "longbow_5a", "note": "Let the cast finish"},
+                ],
+            },
+            "greatsword": {
+                "filler": "auto_greatsword",
+                "priority": [
+                    {"skill": "procession_of_blades"},
+                    {"skill": "f1"},
+                    {"skill": "greatsword_4a"},
+                    {"skill": "greatsword_2a", "note": "Stand inside the target so the projectiles hit"},
+                    {"skill": "greatsword_3a"},
+                    {"skill": "swap", "min_stance_s": 9, "note": "After the second Leap of Faith"},
+                    {"skill": "greatsword_5a"},
+                    {"skill": "sword_of_justice", "once": True},
+                ],
+            },
+        },
+    }
+
+
+def spellbreaker(rot):
+    skills = rot["skills"]
+    skills["hammer_5a"]["resets"] = ["hammer_2a"]  # Backbreaker recharges Fierce Blow (MetaBattle)
+    rot["dynamic"] = {
+        "_help": [
+            "Snow Crows / MetaBattle (Hammer + Dagger/Mace): one burst (F1) per weapon visit. Hammer opens with Earthshaker,",
+            "Staggering Blow whenever it is up and before Bull's Charge, Backbreaker then Fierce Blow again.",
+            "Dagger/Mace: Crushing Blow, Tremor, Breaching Strike, Disrupting Stab, then auto attacks until the swap.",
+            "Not modelled: adrenaline (F1 is offered by recharge alone) and Full Counter, which is reactive."
+        ],
+        "start": "hammer",
+        "states": {
+            "hammer": {
+                "filler": "auto_hammer",
+                "priority": [
+                    {"skill": "f1_hammer"},
+                    {"skill": "hammer_4a", "note": "Before Bull's Charge when both are up"},
+                    {"skill": "bull_s_charge"},
+                    {"skill": "hammer_3a"},
+                    {"skill": "hammer_2a"},
+                    {"skill": "hammer_5a", "note": "Recharges Fierce Blow"},
+                    {"skill": "swap", "min_stance_s": 5},
+                ],
+            },
+            "dagger": {
+                "filler": "auto_dagger",
+                "priority": [
+                    {"skill": "dagger_4a"},
+                    {"skill": "dagger_5a"},
+                    {"skill": "f1_dagger"},
+                    {"skill": "dagger_3a"},
+                    {"skill": "swap", "min_stance_s": 6},
+                    {"skill": "dagger_2a"},
+                ],
+            },
+        },
+    }
+
+
+def heal_luminary(rot):
+    skills = rot["skills"]
+    # Radiant Forge facts from the wiki and API: the weapons keep their own recharge, and Enter Forge recharges
+    # from the exit, 10s or 5s after a visit that used at most one radiant weapon.
+    for key, group in (("forge_2a", "hammer"), ("forge_2b", "hammer"), ("forge_3a", "staff"), ("forge_3b", "staff"),
+                       ("forge_4a", "sword"), ("forge_4b", "sword"), ("forge_5a", "shield"), ("forge_5b", "shield")):
+        skills[key]["group"] = group
+    skills["enter_forge"]["cd_short"] = 5
+    rot["dynamic"] = {
+        "_help": [
+            "Support builds enter the Forge whenever it is ready: every radiant weapon equipped gives alacrity.",
+            "Order is GuildJen's full combo, 2 2 > 3 3 > 4 4 > 5 5, using whatever has recharged. F1 off cooldown, before the Forge.",
+            "Other guides end on the Staff for its healing bonus instead; move forge_3a / forge_3b last for that."
+        ],
+        "start": "hammer",
+        "weave": ["f1"],
+        "states": {
+            "hammer": {
+                "filler": "auto_hammer",
+                "priority": [
+                    {"skill": "enter_forge", "needs_ready": ["forge_2a"]},
+                ],
+            },
+            "forge": {
+                "priority": [
+                    {"skill": "forge_2a"},
+                    {"skill": "forge_2b", "after": "forge_2a", "within": 5},
+                    {"skill": "forge_3a"},
+                    {"skill": "forge_3b", "after": "forge_3a", "within": 5},
+                    {"skill": "forge_4a"},
+                    {"skill": "forge_4b", "after": "forge_4a", "within": 5},
+                    {"skill": "forge_5a"},
+                    {"skill": "forge_5b", "after": "forge_5a", "within": 5},
+                    {"skill": "exit_forge"},
+                ],
+            },
+        },
+    }
+
+
+def main():
+    folder = sys.argv[1] if len(sys.argv) > 1 else "rotations"
+    for name, tune in (("power_dragonhunter.json", dragonhunter), ("power_spellbreaker.json", spellbreaker), ("heal_luminary.json", heal_luminary)):
+        path = os.path.join(folder, name)
+        rot = load(path)
+        tune(rot)
+        save(path, rot)
+        print("tuned", path)
+
+
+if __name__ == "__main__":
+    main()

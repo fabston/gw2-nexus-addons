@@ -36,8 +36,10 @@ It only displays information. It never presses keys or sends input to the game.
   follows a fixed list. For the weapon or Forge you are in, it shows the highest-priority skill that is ready and predicts
   what follows. It adapts when you skip a skill or one is recharging, and shows auto attacks while everything recharges.
   Readiness is estimated from your own casts. Turn it off to follow the guide's fixed order step by step.
-  Power Luminary's priorities were written by hand from GuildJen's notes. For the other three the converter ranks each
-  weapon's skills by where the guide first uses them, which is a starting point, not a tuned priority list.
+  The priorities come from research, not from computing damage: wiki and API mechanics, two Snow Crows benchmark logs,
+  and the priority lists published by Snow Crows, MetaBattle and Hardstuck (see `rotation-coach/tools/tune_builds.py`
+  and the `_help` notes in each rotation file). Things the addon cannot see are not modelled: light auras, boons,
+  adrenaline, and real cooldowns.
 - **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
   in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a
   running health estimate and warns when that is low.
@@ -86,6 +88,7 @@ python3 tools/make_rotation.py --name "My build" --source <guide link> --code "[
 ```
 
 The generated file also contains priorities for dynamic mode, derived from the order of the guide's lines.
+For the shipped builds, `tools/tune_builds.py` then replaces those derived priorities with researched ones; run it after regenerating.
 Run it with `--help` for the shorthand it understands and for `--kit` (shrouds, forges, kits). The output is a starting
 point: copy it into the `rotations` folder, mark steps you do not always use as `"optional": true`, and check it in game.
 

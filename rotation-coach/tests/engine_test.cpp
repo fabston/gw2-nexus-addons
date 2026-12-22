@@ -201,10 +201,10 @@ int main(int argc, char** argv)
 		CHECK(s.OnCombat(9147, n += 1000) == rc::Match::Advanced);  // Binding Blade, 25s base -> 20s
 		CHECK(s.CurrentWeapon() == "gs");
 
-		// next time around, 15s later: Daring Advance and Binding Blade are both still recharging
+		// next time around, 9s later: Daring Advance and Binding Blade (20s, 16 assumed) are both still recharging
 		for (int i = 0; i < 26; i++) { s.Skip(n); }
 		CHECK(s.Position() == 62);
-		CHECK(s.OnCombat(9146, n += 15000) == rc::Match::Advanced);
+		CHECK(s.OnCombat(9146, n += 9000) == rc::Match::Advanced);
 		CHECK(s.OnCombat(9080, n += 1000) == rc::Match::Advanced);
 		CHECK(s.OnCombat(9081, n += 1000) == rc::Match::Advanced);
 		CHECK(Current(s).Key == "enter");                           // both optional steps skipped
@@ -273,19 +273,22 @@ int main(int argc, char** argv)
 		for (int skill : f.NeverDetected()) { flagged |= rot.Skills[skill].Key == "gs2"; }
 		CHECK(flagged);
 
-		// learned cooldown: Daring Advance is 60s base (48s assumed). Two casts 50s apart teach 50s.
+		// learned cooldown: Daring Advance is 60s base (48s assumed). Two casts 44s apart prove it is at most 44s.
+		// A longer gap proves nothing (the player may simply have waited), so it never raises the estimate.
 		rc::Engine c;
 		c.SetRotation(&rot);
 		int daring = -1;
 		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "daring") { daring = (int)i; } }
 		CHECK(c.EffectiveCooldown(daring) == 48.0f);
 		c.OnCombat(76687, 1000000);
-		c.OnCombat(76687, 1050000);
-		CHECK(c.EffectiveCooldown(daring) == 50.0f);
-		c.OnCombat(76687, 1050000 + 200000);                        // sat unused for ages: teaches nothing
-		CHECK(c.EffectiveCooldown(daring) == 50.0f);
-		c.OnCombat(76687, 1250000 + 10000);                         // 10s later: a reset, not a recharge
-		CHECK(c.EffectiveCooldown(daring) == 50.0f);
+		c.OnCombat(76687, 1044000);
+		CHECK(c.EffectiveCooldown(daring) == 44.0f);
+		c.OnCombat(76687, 1044000 + 200000);                        // sat unused for ages: teaches nothing
+		CHECK(c.EffectiveCooldown(daring) == 44.0f);
+		c.OnCombat(76687, 1244000 + 47000);                         // 47s apart: slower than the estimate, no change
+		CHECK(c.EffectiveCooldown(daring) == 44.0f);
+		c.OnCombat(76687, 1291000 + 10000);                         // 10s later: a reset, not a recharge
+		CHECK(c.EffectiveCooldown(daring) == 44.0f);
 
 		// which skill a key press is expected to be, for learning IDs
 		rc::Engine k;
@@ -446,16 +449,16 @@ int main(int argc, char** argv)
 		uint64_t n = 20000000;
 		d.SmartRestart(n, true);
 
-		// A fresh fight comes out as the guide's opener, through the Forge and back.
+		// A fresh fight: symbol, Whirling Wrath, Leap through the symbol (benchmark order), the long cooldowns, the Forge.
 		std::string opening = planned(d, 10);
-		if (opening != "gs4 gs3 gs2 daring gs5 enter forge3 forge4a forge4b forge2a") { printf("plan: %s\n", opening.c_str()); }
-		CHECK(opening == "gs4 gs3 gs2 daring gs5 enter forge3 forge4a forge4b forge2a");
+		if (opening != "gs4 gs2 gs3 gs5 daring enter forge3 forge4a forge4b forge2a") { printf("plan: %s\n", opening.c_str()); }
+		CHECK(opening == "gs4 gs2 gs3 gs5 daring enter forge3 forge4a forge4b forge2a");
 
 		CHECK(d.OnCombat(9146, n += 500) == rc::Match::Advanced);    // Symbol of Resolution
-		CHECK(Current(d).Key == "gs3");
-		CHECK(d.OnCombat(9080, n += 1000) == rc::Match::Advanced);   // Leap of Faith
+		CHECK(Current(d).Key == "gs2");
+		CHECK(d.OnCombat(9080, n += 1000) == rc::Match::Advanced);   // Leap of Faith first anyway: accepted, one step ahead
 		CHECK(d.OnCombat(9081, n += 1000) == rc::Match::Advanced);   // Whirling Wrath
-		CHECK(Current(d).Key == "daring");
+		CHECK(Current(d).Key == "gs5");
 		CHECK(d.StepAt(d.PreviousPosition()) && rot.Skills[d.StepAt(d.PreviousPosition())->Skill].Key == "gs2");
 		CHECK(d.OnKey("util3", n += 200) == rc::Match::Instant);     // Effulgent Stance still ticks on the finished step
 
@@ -475,9 +478,10 @@ int main(int argc, char** argv)
 		CHECK(d.OnKey("f4", n += 600) == rc::Match::Advanced);       // leave
 		CHECK(d.DynamicState() == "gs");
 
-		// Back on Greatsword about 8.5s after the first casts: the symbol needs another second, Whirling Wrath is
-		// ready. That gives the guide's "Exit > Greatsword 2 > 4", then what was left unused.
-		CHECK(planned(d, 4) == "gs2 gs4 gs3 daring");
+		// Back on Greatsword about 8.5s after the first casts, with Zealous Blade's shorter recharges everything
+		// quick is ready again; after it comes the swap, because the Forge is done on this weapon.
+		printf("dynamic, back from the forge: %s\n", planned(d, 6).c_str());
+		CHECK(planned(d, 6) == "gs4 gs2 gs3 gs5 daring swap"); // quick skills and what was left unused, then swap
 
 		// Weapon swap by key moves to the Hammer priorities.
 		for (int i = 0; i < 6 && Current(d).Key != "swap"; i++) { d.Skip(n += 700); }
@@ -510,6 +514,30 @@ int main(int argc, char** argv)
 		fixed.SetRotation(&rot);
 		CHECK(!fixed.IsDynamic());
 		CHECK(Current(fixed).Key == "gs4");
+	}
+
+	// --- Enter Radiant Forge: 5s after a one-weapon visit, 10s after more (x0.8 assumed alacrity)
+	{
+		int enter = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "enter") { enter = (int)i; } }
+		rc::Engine v;
+		v.DynamicWanted = true;
+		v.SetRotation(&rot);
+		uint64_t n = 30000000;
+		v.SmartRestart(n, true);
+		v.OnKey("f4", n += 1000);                                    // in
+		v.OnCombat(77339, n += 600);                                 // Dazzling Hammer only
+		v.OnCombat(76910, n += 500);
+		v.OnKey("f4", n += 1500);                                    // out
+		CHECK(v.DynamicState() == "gs");
+		CHECK(v.Remaining(enter, n + 1000) > 2.9f && v.Remaining(enter, n + 1000) < 3.1f);   // 5 x 0.8 = 4s
+
+		v.OnKey("f4", n += 6000);                                    // in again
+		v.OnCombat(76708, n += 600);                                 // staff
+		v.OnCombat(76924, n += 800);                                 // sword
+		v.OnCombat(77339, n += 2000);                                // hammer
+		v.OnKey("f4", n += 1500);
+		CHECK(v.Remaining(enter, n + 1000) > 6.9f && v.Remaining(enter, n + 1000) < 7.1f);   // 10 x 0.8 = 8s
 	}
 
 	// --- display names for sets

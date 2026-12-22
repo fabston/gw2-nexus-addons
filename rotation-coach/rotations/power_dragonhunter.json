@@ -27,13 +27,14 @@
     "sword_of_justice": { "name": "Sword of Justice", "slot": "util3", "set": "instant", "ids": [ 9168, 44846 ], "detect": "both", "icon": "98B40D09401B44949604E073F5F793C660B7ED22/103669.png", "cast": 0.1 },
     "longbow_2a": { "name": "True Shot", "slot": "w2", "set": "longbow", "cd": 4, "ids": [ 30229 ], "icon": "0B0A3D5C61D9DD0619FE032E3E752FB5AE0CE7BE/1012870.png" },
     "swap": { "name": "Weapon Swap", "slot": "swap", "set": "swap", "cast": 0.1, "to": "other", "cd": 10, "cd_fixed": true, "ids": [ "weapon_swap" ], "detect": "both", "icon": "" },
-    "greatsword_2a": { "name": "Whirling Wrath", "slot": "w2", "set": "greatsword", "ids": [ 9081 ], "icon": "374A9BB028E19F0B5D04622A33B36FA67E0EC938/103574.png", "dyn_cd": 8 },
-    "greatsword_4a": { "name": "Symbol of Resolution", "slot": "w4", "set": "greatsword", "ids": [ 9146 ], "icon": "B9FC18E67D7FEE5B64F60AB7700E5706CCB51DA6/103660.png", "dyn_cd": 12 },
-    "greatsword_5a": { "name": "Binding Blade", "slot": "w5", "set": "greatsword", "ids": [ 9147 ], "icon": "B975D6E5B32392524C034114E2A2201097BFDA35/103274.png", "dyn_cd": 25 },
-    "greatsword_3a": { "name": "Leap of Faith", "slot": "w3", "set": "greatsword", "cd": 10, "ids": [ 9080 ], "icon": "C6C1B00FD5191CB2AA311E2205A3D90D9907BB9E/103587.png" },
+    "greatsword_2a": { "name": "Whirling Wrath", "slot": "w2", "set": "greatsword", "ids": [ 9081 ], "icon": "374A9BB028E19F0B5D04622A33B36FA67E0EC938/103574.png", "dyn_cd": 6.4 },
+    "greatsword_4a": { "name": "Symbol of Resolution", "slot": "w4", "set": "greatsword", "ids": [ 9146 ], "icon": "B9FC18E67D7FEE5B64F60AB7700E5706CCB51DA6/103660.png", "dyn_cd": 9.6 },
+    "greatsword_5a": { "name": "Binding Blade", "slot": "w5", "set": "greatsword", "ids": [ 9147 ], "icon": "B975D6E5B32392524C034114E2A2201097BFDA35/103274.png", "dyn_cd": 20 },
+    "greatsword_3a": { "name": "Leap of Faith", "slot": "w3", "set": "greatsword", "ids": [ 9080 ], "icon": "C6C1B00FD5191CB2AA311E2205A3D90D9907BB9E/103587.png", "dyn_cd": 8 },
     "auto_longbow": { "name": "Longbow auto attack", "slot": "w1", "set": "longbow", "cast": 0.6, "dedupe_ms": 300, "ids": [ 30471 ], "icon": "080363673FCB09916AF7D035C31327C105EE219E/1012869.png" },
     "auto_greatsword": { "name": "Greatsword auto attack", "slot": "w1", "set": "greatsword", "cast": 0.6, "dedupe_ms": 300, "ids": [ 9137, 9138, 9139 ], "icon": "FC80059BFD4258212CAEB303099B0639AF0308CA/103162.png" },
-    "heal": { "name": "Litany of Wrath", "slot": "heal", "set": "instant", "cd": 20, "ids": [ 21664 ], "detect": "both", "icon": "77077EDEB2AF1F3D4062E6428000F44F77616ADE/699527.png" }
+    "heal": { "name": "Litany of Wrath", "slot": "heal", "set": "instant", "cd": 20, "ids": [ 21664 ], "detect": "both", "icon": "77077EDEB2AF1F3D4062E6428000F44F77616ADE/699527.png" },
+    "longbow_3a": { "name": "Deflecting Shot", "slot": "w3", "set": "longbow", "dyn_cd": 10, "ids": [ 29630 ], "icon": "71415F58F7FF445672ADA1DA7BC12576E7FA557B/1012871.png" }
   },
   "opener": [
     { "skill": "longbow_4a" },
@@ -76,31 +77,38 @@
     { "skill": "greatsword_2a", "line_end": true }
   ],
   "dynamic": {
+    "_help": [
+      "Snow Crows / Hardstuck priority: Procession of Blades, Spear of Justice (F1), the symbol, the 2 skill, the 3 skill;",
+      "fill with auto attacks and the remaining skills; weapon swap after the second symbol / second Leap of Faith.",
+      "Not modelled: lining fillers up with Big Game Hunter and the relic buff, and Dragon's Maw for relic upkeep."
+    ],
     "start": "longbow",
     "states": {
       "longbow": {
+        "filler": "auto_longbow",
         "priority": [
-          { "skill": "longbow_4a" },
-          { "skill": "f1" },
           { "skill": "procession_of_blades" },
-          { "skill": "longbow_5a" },
-          { "skill": "sword_of_justice", "once": true },
+          { "skill": "f1" },
+          { "skill": "longbow_4a" },
           { "skill": "longbow_2a" },
-          { "skill": "swap" }
-        ],
-        "filler": "auto_longbow"
+          { "skill": "longbow_3a" },
+          { "skill": "swap", "min_stance_s": 9, "note": "After the second Symbol of Energy" },
+          { "skill": "sword_of_justice", "once": true },
+          { "skill": "longbow_5a", "note": "Let the cast finish" }
+        ]
       },
       "greatsword": {
+        "filler": "auto_greatsword",
         "priority": [
-          { "skill": "greatsword_2a" },
-          { "skill": "greatsword_4a" },
-          { "skill": "greatsword_5a" },
-          { "skill": "greatsword_3a" },
-          { "skill": "f1" },
           { "skill": "procession_of_blades" },
-          { "skill": "swap" }
-        ],
-        "filler": "auto_greatsword"
+          { "skill": "f1" },
+          { "skill": "greatsword_4a" },
+          { "skill": "greatsword_2a", "note": "Stand inside the target so the projectiles hit" },
+          { "skill": "greatsword_3a" },
+          { "skill": "swap", "min_stance_s": 9, "note": "After the second Leap of Faith" },
+          { "skill": "greatsword_5a" },
+          { "skill": "sword_of_justice", "once": true }
+        ]
       }
     }
   },
