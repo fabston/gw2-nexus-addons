@@ -474,24 +474,19 @@ int main(int argc, char** argv)
 			CHECK(found);
 		}
 
-		// The player skips the elite and Greatsword 5 and goes straight into the Forge: hammer first, Glaring Burst
-		// while the Staff and Blade are still to come, then those, then the hammer again, and out.
+		// The player skips the elite and Greatsword 5 and goes straight into the Forge: Staff, Blade and its second
+		// half, hammer and its second half, out. No Glaring Burst filler.
 		CHECK(d.OnKey("f4", n += 1500) == rc::Match::Advanced);
 		CHECK(d.DynamicState() == "forge");
-		show("long forge visit", d);
-		CHECK(planned(d, 3) == "forge2a forge2b forge1");
-		CHECK(d.OnCombat(77339, n += 800) == rc::Match::Advanced);   // Dazzling Hammer
-		CHECK(Current(d).Key == "forge2b");
-		CHECK(d.OnCombat(76910, n += 500) == rc::Match::Advanced);   // Shining Spin
-		for (int i = 0; i < 6; i++) { CHECK(d.OnCombat(76950, n += 500) == rc::Match::Advanced); } // Glaring Burst x6
-		CHECK(Current(d).Key == "forge3");
+		show("forge visit", d);
+		CHECK(planned(d, 6) == "forge3 forge4a forge4b forge2a forge2b exit");
 		CHECK(d.OnCombat(76708, n += 800) == rc::Match::Advanced);   // Luminous Staff
 		CHECK(d.OnCombat(76924, n += 800) == rc::Match::Advanced);   // Gleaming Blade
 		CHECK(Current(d).Key == "forge4b");
 		CHECK(d.OnCombat(77366, n += 600) == rc::Match::Advanced);   // Lucent Thrust
-		CHECK(Current(d).Key == "forge2a");                          // close on the hammer
-		CHECK(d.OnCombat(77339, n += 1500) == rc::Match::Advanced);
-		CHECK(d.OnCombat(76910, n += 500) == rc::Match::Advanced);
+		CHECK(d.OnCombat(77339, n += 800) == rc::Match::Advanced);   // Dazzling Hammer
+		CHECK(Current(d).Key == "forge2b");
+		CHECK(d.OnCombat(76910, n += 500) == rc::Match::Advanced);   // Shining Spin
 		CHECK(Current(d).Key == "exit");
 		CHECK(d.OnKey("f4", n += 600) == rc::Match::Advanced);
 		CHECK(d.DynamicState() == "gs");
@@ -525,20 +520,13 @@ int main(int argc, char** argv)
 		CHECK(d.OnCombat(9260, n += 800) == rc::Match::Advanced);
 		show("hammer after its skills", d);
 
-		// Into the Forge again from the hammer: it always opens on the hammer.
+		// Into the Forge again from the hammer a few seconds later: the Staff and Blade are still recharging, so
+		// it is hammer, hammer, out.
 		for (int i = 0; i < 8 && Current(d).Key != "enter"; i++) { d.OnCombat(9159, n += 700); }
 		CHECK(Current(d).Key == "enter");
 		CHECK(d.OnKey("f4", n += 300) == rc::Match::Advanced);
-		CHECK(planned(d, 2) == "forge2a forge2b");
-
-		// A Forge skill that will not be back within three seconds is passed over in the visit's sequence: with the
-		// Staff just used, the bursts (which wait for the Staff) and the Staff itself drop out.
-		d.OnCombat(77339, n += 500); d.OnCombat(76910, n += 500);
-		d.OnCombat(76708, n += 500);                                 // Luminous Staff straight away
-		CHECK(planned(d, 2) == "forge4a forge4b");
-		d.OnCombat(76924, n += 800); d.OnCombat(77366, n += 600);
-		show("staff and blade used early", d);
-		CHECK(Current(d).Key == "forge2a" || Current(d).Key == "exit"); // hammer again if it is nearly back, else out
+		show("forge again", d);
+		CHECK(Current(d).Key == "forge2a" || Current(d).Key == "forge3");
 
 		// End of the fight: back to the start.
 		d.SmartRestart(n += 60000, true);

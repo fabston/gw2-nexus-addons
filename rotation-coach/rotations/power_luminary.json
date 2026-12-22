@@ -97,7 +97,8 @@
       "Enter Forge recharges from the exit: 10s, or 5s ('cd_short') after a visit that used at most one radiant weapon ('group').",
       "Greatsword recharges include Zealous Blade (-20%). Cast times are the wiki's.",
       "Brought over from the spear / greatsword benchmark build, by analogy (this weapon set has no benchmark):",
-      "  the Forge opens and closes on the hammer, with Glaring Burst in between while the Staff and Blade are ready;",
+      "  the Forge is GuildJen's 3 > 4 4 > 2 2 > exit, using whatever has recharged, always ending on the hammer.",
+      "  (Glaring Burst filler was tried and removed: without quickness each burst takes over a second.)",
       "  a detonator (Piercing Stance, else F3) on the Enter Forge tile; a pre-fight opener entered before the pull.",
       "A Forge skill that is recharging is passed over, so a visit with only the hammer ready is a short one.",
       "The flow follows GuildJen: favour Greatsword skills, enter the Forge while weapon swap recharges, leave it,",
@@ -139,22 +140,13 @@
         ]
       },
       "forge": {
-        "ordered": true,
         "priority": [
-          { "skill": "forge2a" },
-          { "skill": "forge2b", "after": "forge2a", "within": 8 },
-          { "skill": "forge1", "needs_ready": ["forge3"], "note": "Only hits with the hammer out: all of these before the Staff" },
-          { "skill": "forge1", "needs_ready": ["forge3"] },
-          { "skill": "forge1", "needs_ready": ["forge3"] },
-          { "skill": "forge1", "needs_ready": ["forge3"] },
-          { "skill": "forge1", "needs_ready": ["forge3"] },
-          { "skill": "forge1", "needs_ready": ["forge3"] },
           { "skill": "forge3", "note": "Symbol first, so the next skills combo" },
           { "skill": "forge4a" },
-          { "skill": "forge4b", "after": "forge4a", "within": 8 },
+          { "skill": "forge4b", "after": "forge4a", "within": 8, "chain": true, "note": "Press 4 again before anything else" },
           { "skill": "forge2a" },
-          { "skill": "forge2b", "after": "forge2a", "within": 8, "note": "Always leave on the hammer" },
-          { "skill": "exit" }
+          { "skill": "forge2b", "after": "forge2a", "within": 8, "chain": true, "note": "Press 2 again, then leave" },
+          { "skill": "exit", "note": "Leave on the hammer" }
         ]
       }
     }
