@@ -195,7 +195,7 @@ def spear_luminary(base):
         return out
 
     greatsword = ["gs4", "gs2", "gs3", "enter", "forge2a", "forge2b", "exit", "gs5", "gs2", "gs4", "gs3", "swap|"]
-    spear = ["spear3", "spear2", "enter", "forge2a", "forge2b"] + ["forge1"] * 5 + ["forge3", "forge4a", "forge4b", "forge2a", "forge2b", "exit",
+    spear = ["spear3", "spear2", "enter", "forge3", "forge4a", "forge4b", "forge2a", "forge2b", "exit",
              "spear5", "spear2", "spear3", "spear4", "swap|"]
     return {
         "name": "Power Luminary Spear / Greatsword (Snow Crows)",
@@ -210,9 +210,11 @@ def spear_luminary(base):
             "Snow Crows' benchmark build (about 42k on the golem), with MetaBattle's rules. Needs Janthir Wilds for the spear.",
             "Greatsword: symbol, Whirling Wrath, Leap, auto attacks, a one-second Forge dip for Dazzling Hammer + Shining Spin,",
             "then Binding Blade, Whirling Wrath, symbol, Leap, swap.",
-            "Spear: Gleaming Disc, Helio Rush, then the long Forge visit: 2 2, Glaring Burst x5, 3, 4 4, 2 2, exit;",
+            "Spear: Gleaming Disc, Helio Rush, then the long Forge visit: 3, 4 4, 2 2, exit;",
             "then Symbol of Luminance, Helio Rush, Gleaming Disc, Solar Storm, swap.",
             "Detonate a light aura (Piercing Stance, else F3) right before entering the Forge on greatsword.",
+            "Differs from the benchmark: it opens the long visit on the hammer and fills with five Glaring Bursts. Those",
+            "assume quickness (0.5s each); without it each takes over a second, so they are left out here.",
             "MetaBattle's rules, followed by position since the addon cannot see light auras:",
             "  - detonate before entering the Forge on greatsword: Piercing Stance, else F3 (shown on the Enter Forge tile);",
             "  - Piercing Stance after Luminous Staff in the long visit; F3 is otherwise kept back, it only detonates;",
@@ -280,9 +282,6 @@ def spear_luminary(base):
                 "forge_long": {
                     "ordered": True,
                     "priority": [
-                        {"skill": "forge2a"}, {"skill": "forge2b", "after": "forge2a", "within": 8},
-                        {"skill": "forge1", "note": "Only hits with the hammer out: all five before the Staff"},
-                        {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"}, {"skill": "forge1"},
                         {"skill": "forge3", "with": ["piercing"], "note": "Symbol first, so the next skills combo"},
                         {"skill": "daring"},
                         {"skill": "forge4a"}, {"skill": "forge4b", "after": "forge4a", "within": 8},
