@@ -18,7 +18,7 @@ VERDEFS  := -DADDON_VER_MAJOR=$(word 1,$(VPARTS)) -DADDON_VER_MINOR=$(word 2,$(V
 CXXFLAGS := $(VERDEFS) -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-cast-function-type \
             -DNDEBUG -DUNICODE -D_UNICODE -DNOMINMAX -DWIN32_LEAN_AND_MEAN \
             -Ivendor -Ivendor/imgui -Ibuild -Isrc
-LDFLAGS  := -shared -static -static-libgcc -static-libstdc++ -Wl,--gc-sections -s -lwinmm
+LDFLAGS  := -shared -static -static-libgcc -static-libstdc++ -Wl,--gc-sections -s -lwinmm -lwininet
 
 SRC      := src/entry.cpp src/rotation.cpp src/gamebinds.cpp src/sound.cpp src/evtc.cpp
 IMGUI    := vendor/imgui/imgui.cpp vendor/imgui/imgui_draw.cpp vendor/imgui/imgui_tables.cpp vendor/imgui/imgui_widgets.cpp

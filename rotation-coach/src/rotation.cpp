@@ -51,6 +51,7 @@ namespace rc
 
 			Name           = root.value("name", std::string("Unnamed rotation"));
 			Source         = root.value("source", std::string());
+			GuideModified  = root.value("guide_modified", std::string());
 			Preferred      = root.value("default", false);
 			if (root.contains("tags") && root["tags"].is_array())
 			{
@@ -824,6 +825,15 @@ namespace rc
 
 	// After a step was done: sequence mode works out the weapon and skips what is recharging; dynamic mode
 	// updates the stance and plans again.
+	int Engine::PendingLead(uint64_t aNowMs) const
+	{
+		for (size_t s = 0; s < LeadAt.size(); s++)
+		{
+			if (LeadAt[s] && aNowMs >= LeadAt[s] && aNowMs - LeadAt[s] < 3500) { return (int)s; }
+		}
+		return -1;
+	}
+
 	float Engine::CastTime(int aSkill) const
 	{
 		if (!Rot || aSkill < 0 || (size_t)aSkill >= Rot->Skills.size()) { return 0.5f; }

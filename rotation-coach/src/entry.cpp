@@ -10,11 +10,13 @@
 #include <shlobj.h>
 #include <shellapi.h>
 #include <mmsystem.h>
+#include <wininet.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <atomic>
 #include <deque>
 #include <filesystem>
@@ -133,6 +135,13 @@ struct Settings_t
 	bool        LayoutPerProf    = false; // position and size remembered per profession
 	std::map<std::string, float> ScaleByProf;            // profession id -> size, when LayoutPerProf is on
 	std::map<std::string, std::vector<int>> History;     // rotation file -> "in order" percent of the last fights
+	bool        DynOpen          = true;  // dynamic mode in open world (and anywhere that is not an instance)
+	bool        DynInstance      = true;  // dynamic mode in instances
+	bool        ReportOnlyWorse  = true;  // open the fight report by itself only after a fight below the recent average
+	bool        CheckGuides      = true;  // once a day, ask the build guide's page whether it has changed
+	std::map<std::string, std::map<std::string, float>> LearnedCast; // rotation file -> skill key -> the player's pace (s)
+	std::map<std::string, std::string> GuideSeen;        // guide address -> its "last modified" stamp when last asked
+	std::map<std::string, int64_t>     GuideAskedAt;     // guide address -> when it was last asked (unix seconds)
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
 };
@@ -234,6 +243,7 @@ static int                       ReadySkill     = -1;    // skill that just came
 static uint64_t                  ReadyAt        = 0;
 
 // Report of the last fight, already turned into text.
+static bool                      ReportWorse    = true;  // the last fight was below the recent average
 static std::vector<std::string>  ReportLines;
 static bool                      ReportOpen     = false;
 static bool                      ReportAutoOpened = false;
@@ -275,7 +285,14 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "the fight report now names skills you cut off with F4 or weapon swap, and instants used before the pull are tracked.";
+static const char* const kWhatsNew    = "dynamic mode is back on and set per kind of map, instants stay lit until pressed, F4 and swap wait for your last skill, and your pace is remembered.";
+static std::string PrefightText;                  // shown for a few seconds as a fight starts (guarded by Mutex)
+static uint64_t    PrefightAt = 0;
+static bool        WasInCombat = false;
+static std::map<int, uint64_t> CarriedInstants;   // instant -> since when it has been owed and not pressed (guarded by Mutex)
+static std::string GuideNote;                     // the build guide has changed (guarded by Mutex)
+static std::thread GuideThread;
+static std::atomic<bool> GuideBusy{ false };
 static std::atomic<uint64_t> WrongKeyAt{ 0 };     // a weapon key that was not the one asked for (red edge on the tile)
 static std::map<int, uint64_t> TileSeen;          // skill -> when its tile first showed in the preview (fade-in)
 static std::map<int, std::pair<int, uint64_t>> ForeignHits; // other build -> hits with its weapon skills, and since when
@@ -453,6 +470,34 @@ static void LoadSettings()
 			Settings.ReadArcLogs = j.value("read_arc_logs", Settings.ReadArcLogs);
 			Settings.QuickAccess = j.value("quick_access", Settings.QuickAccess);
 			Settings.LastVersion = j.value("last_version", std::string());
+			// Dynamic mode was switched off by accident through the bar icon's menu more than once. That tick is gone;
+			// once, on this update, the mode is put back on. It is now set per kind of map on the General tab.
+			if (j.value("dyn_rev", 1) >= 2)
+			{
+				Settings.DynOpen     = j.value("dyn_open", Settings.DynOpen);
+				Settings.DynInstance = j.value("dyn_instance", Settings.DynInstance);
+			}
+			Settings.ReportOnlyWorse = j.value("report_only_worse", Settings.ReportOnlyWorse);
+			Settings.CheckGuides     = j.value("check_guides", Settings.CheckGuides);
+			if (j.contains("learned_cast") && j["learned_cast"].is_object())
+			{
+				for (auto file = j["learned_cast"].begin(); file != j["learned_cast"].end(); ++file)
+				{
+					if (!file.value().is_object()) { continue; }
+					for (auto skill = file.value().begin(); skill != file.value().end(); ++skill)
+					{
+						if (skill.value().is_number()) { Settings.LearnedCast[file.key()][skill.key()] = std::clamp(skill.value().get<float>(), 0.2f, 4.0f); }
+					}
+				}
+			}
+			if (j.contains("guide_seen") && j["guide_seen"].is_object())
+			{
+				for (auto it = j["guide_seen"].begin(); it != j["guide_seen"].end(); ++it) { if (it.value().is_string()) { Settings.GuideSeen[it.key()] = it.value().get<std::string>(); } }
+			}
+			if (j.contains("guide_asked_at") && j["guide_asked_at"].is_object())
+			{
+				for (auto it = j["guide_asked_at"].begin(); it != j["guide_asked_at"].end(); ++it) { if (it.value().is_number_integer()) { Settings.GuideAskedAt[it.key()] = it.value().get<int64_t>(); } }
+			}
 			Settings.InstantStrip   = j.value("instant_strip", Settings.InstantStrip);
 			Settings.BigKeys        = j.value("big_keys", Settings.BigKeys);
 			Settings.AutoBuild      = j.value("auto_build", Settings.AutoBuild);
@@ -592,7 +637,7 @@ static void SaveSettings()
 			for (const auto& skill : file.second) { j["slot_override"][file.first][skill.first] = skill.second; }
 		}
 		j["auto_slots"] = Settings.AutoSlots;
-		j["dynamic_mode"] = Settings.DynamicMode;
+		j["dynamic_mode"] = Settings.DynOpen; // older versions read this
 		j["prefight_opener"] = Settings.PrefightOpener;
 		j["max_health"]   = Settings.MaxHealth;
 		j["burst_pct"]    = Settings.BurstPct;
@@ -600,6 +645,14 @@ static void SaveSettings()
 		j["read_arc_logs"] = Settings.ReadArcLogs;
 		j["quick_access"] = Settings.QuickAccess;
 		j["last_version"] = Settings.LastVersion;
+		j["dyn_rev"]           = 2;
+		j["dyn_open"]          = Settings.DynOpen;
+		j["dyn_instance"]      = Settings.DynInstance;
+		j["report_only_worse"] = Settings.ReportOnlyWorse;
+		j["check_guides"]      = Settings.CheckGuides;
+		j["learned_cast"]      = Settings.LearnedCast;
+		j["guide_seen"]        = Settings.GuideSeen;
+		j["guide_asked_at"]    = Settings.GuideAskedAt;
 		j["instant_strip"]    = Settings.InstantStrip;
 		j["big_keys"]         = Settings.BigKeys;
 		j["auto_build"]       = Settings.AutoBuild;
@@ -974,6 +1027,12 @@ static const char* MapKind()
 }
 
 // Caller must hold Mutex.
+// Dynamic mode or fixed order, by the kind of map the player is on.
+static bool WantDynamic()
+{
+	return strcmp(MapKind(), "instance") == 0 ? Settings.DynInstance : Settings.DynOpen;
+}
+
 static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 {
 	int pick = -1;
@@ -1023,6 +1082,12 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 					Engine.SetLearnedCooldown((int)i, value->second);
 				}
 			}
+			auto pace = Settings.LearnedCast.find(Rotations[pick].File);
+			for (size_t i = 0; pace != Settings.LearnedCast.end() && i < Rotations[pick].Skills.size(); i++)
+			{
+				auto value = pace->second.find(Rotations[pick].Skills[i].Key);
+				if (value != pace->second.end()) { Engine.SetLearnedCast((int)i, value->second); }
+			}
 		}
 		Recharging.clear();
 		PendingKeySkill = -1;
@@ -1032,10 +1097,10 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 	Engine.KeepAhead     = std::max(4, Settings.Upcoming + 1); // every tile on screen keeps its place in the queue
 	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f; // until boons are seen; then UpdateBoonsLocked decides
 	Engine.SkipRecharging = Settings.SkipRecharging;
-	if (Engine.DynamicWanted != Settings.DynamicMode || Engine.PrefightOpener != Settings.PrefightOpener)
+	if (Engine.DynamicWanted != WantDynamic() || Engine.PrefightOpener != Settings.PrefightOpener)
 	{
 		Engine.PrefightOpener = Settings.PrefightOpener;
-		Engine.DynamicWanted = Settings.DynamicMode;
+		Engine.DynamicWanted = WantDynamic();
 		Engine.Reset(); // the two modes count steps differently
 	}
 }
@@ -2131,6 +2196,8 @@ static void RenderOverlay()
 			{
 				style.Cooldown      = Engine.Remaining(col.Step->Skill, now);
 				style.CooldownTotal = Engine.EffectiveCooldown(col.Step->Skill);
+				// greyed while the skill just pressed is still to land (see the "Wait" line below the row)
+				if (!skill.To.empty() && Engine.PendingLead(now) >= 0) { style.Alpha = 0.40f; }
 			}
 			// a tile that has just joined the preview fades in instead of popping up
 			if (col.Kind == 1)
@@ -2319,6 +2386,17 @@ static void RenderOverlay()
 				}
 				const rc::Step* prev = Engine.PreviousPosition() >= 0 ? Engine.StepAt((size_t)Engine.PreviousPosition()) : nullptr;
 				for (int w : owed) { if (prev && (size_t)w < prev->With.size()) { wanted.push_back(prev->With[w]); } }
+				// An instant that was asked for stays lit until it is pressed, however long that takes (up to 20s, and
+				// only while it is still ready). Someone new to the build needs time to find the key; it must not go
+				// dark again after a few seconds as if it were no longer wanted.
+				if (!Engine.Started()) { CarriedInstants.clear(); }
+				for (int skill : wanted) { CarriedInstants.emplace(skill, now); }
+				for (auto it = CarriedInstants.begin(); it != CarriedInstants.end(); )
+				{
+					bool keep = Engine.Remaining(it->first, now) <= 1.0f && now - it->second < 20000;
+					if (keep && std::find(wanted.begin(), wanted.end(), it->first) == wanted.end()) { wanted.push_back(it->first); }
+					it = keep ? std::next(it) : CarriedInstants.erase(it);
+				}
 
 				float tile = inst * 1.15f, sx = origin.x, sy = origin.y + height + gap * 0.7f;
 				for (int skill : strip)
@@ -2366,6 +2444,12 @@ static void RenderOverlay()
 			{
 				std::string to = weaponNear(pos, true);
 				if (!to.empty()) { title = "Swap to " + rot->SetName(to); titleSet = to; }
+			}
+			// F4 or weapon swap is next, but the skill just pressed has not gone off yet: pressing now would cut it off
+			int landing = !skill.To.empty() ? Engine.PendingLead(now) : -1;
+			if (landing >= 0 && (size_t)landing < rot->Skills.size())
+			{
+				ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "Wait - let %s go off first", rot->Skills[landing].Name.c_str());
 			}
 			ImGui::PushStyleColor(ImGuiCol_Text, ImGui::ColorConvertU32ToFloat4(SetColor(titleSet, 1.0f)));
 			if (key[0]) { ImGui::Text("[%s] %s", key, title.c_str()); }
@@ -2431,6 +2515,10 @@ static void RenderOverlay()
 				ImGui::Dummy(ImVec2(inst, inst));
 				shown++;
 			}
+		}
+		else if (!PrefightText.empty() && now - PrefightAt < 5000)
+		{
+			ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.35f, 1.0f), "%s", PrefightText.c_str());
 		}
 		else if (NoticeAt && now - NoticeAt < 1500)
 		{
@@ -2534,6 +2622,14 @@ static void SaveLearnedCooldownsLocked()
 		if (learned <= 0.0f) { continue; }
 		float& saved = Settings.LearnedCd[rot->File][rot->Skills[i].Key];
 		if (fabsf(saved - learned) > 0.05f) { saved = learned; MarkDirty(); }
+	}
+	// ... and the player's pace per skill, so the preview is right from the first fight of the next session
+	for (size_t i = 0; i < rot->Skills.size(); i++)
+	{
+		float pace = Engine.LearnedCastOf((int)i);
+		if (pace <= 0.0f) { continue; }
+		float& saved = Settings.LearnedCast[rot->File][rot->Skills[i].Key];
+		if (fabsf(saved - pace) > 0.05f) { saved = pace; MarkDirty(); }
 	}
 }
 
@@ -2658,6 +2754,13 @@ static void BuildReportLocked(const rc::FightStats& aStats)
 	{
 		// how the last fights went, newest last
 		std::vector<int>& history = Settings.History[rot->File];
+		{
+			size_t count = std::min<size_t>(history.size(), 10);
+			int sum = 0;
+			for (size_t i = history.size() - count; i < history.size(); i++) { sum += history[i]; }
+			// with fewer than four fights on record there is no "usual" yet
+			ReportWorse = count < 4 || aStats.InOrder * 100 / aStats.Steps < sum / (int)count - 3 || !aStats.Cancelled.empty();
+		}
 		history.push_back(aStats.InOrder * 100 / aStats.Steps);
 		if (history.size() > 30) { history.erase(history.begin()); }
 		if (history.size() >= 3)
@@ -2707,7 +2810,7 @@ static void BuildReportLocked(const rc::FightStats& aStats)
 		ReportLines.push_back("  Check they are on your bar and their key is right, or look for their ID in the event log.");
 	}
 
-	if (Settings.ShowReport) { ReportOpen = true; ReportAutoOpened = true; }
+	if (Settings.ShowReport && (!Settings.ReportOnlyWorse || ReportWorse)) { ReportOpen = true; ReportAutoOpened = true; }
 }
 
 static bool ShowSequence = false;
@@ -3194,6 +3297,86 @@ static void ReviewLogWorker(LogJob aJob)
 	}
 }
 
+///----------------------------------------------------------------------------------------------------
+/// Has the build guide changed since the rotation was made from it?
+///----------------------------------------------------------------------------------------------------
+// Each shipped rotation records the "last modified" stamp its guide page carried when the rotation was made.
+// Once a day, for the build in use, the page is fetched and the stamp read again. If it differs, the General
+// tab says so: the rotation may be out of date. The request is an ordinary page load: it carries no account,
+// character or addon data, and it can be switched off (General tab).
+static std::string FetchGuideStamp(const std::string& aUrl)
+{
+	std::string stamp;
+	HINTERNET net = InternetOpenA("Mozilla/5.0 (compatible; guide-date-check)", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
+	if (!net) { return stamp; }
+	DWORD timeout = 8000;
+	InternetSetOptionA(net, INTERNET_OPTION_CONNECT_TIMEOUT, &timeout, sizeof(timeout));
+	InternetSetOptionA(net, INTERNET_OPTION_RECEIVE_TIMEOUT, &timeout, sizeof(timeout));
+	HINTERNET page = InternetOpenUrlA(net, aUrl.c_str(), nullptr, 0, INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_COOKIES | INTERNET_FLAG_NO_UI | INTERNET_FLAG_NO_AUTH, 0);
+	if (page)
+	{
+		std::string body;
+		char  chunk[8192];
+		DWORD got = 0;
+		while (InternetReadFile(page, chunk, sizeof(chunk), &got) && got)
+		{
+			body.append(chunk, got);
+			if (body.size() > 3u * 1024u * 1024u) { break; }
+		}
+		InternetCloseHandle(page);
+		const char* marker = "article:modified_time\" content=\"";
+		size_t at = body.find(marker);
+		if (at != std::string::npos)
+		{
+			at += strlen(marker);
+			size_t end = body.find('"', at);
+			if (end != std::string::npos && end - at < 64) { stamp = body.substr(at, end - at); }
+			while (!stamp.empty() && stamp.front() == ' ') { stamp.erase(stamp.begin()); }
+			while (!stamp.empty() && stamp.back() == ' ')  { stamp.pop_back(); }
+		}
+	}
+	InternetCloseHandle(net);
+	return stamp;
+}
+
+static void GuideWorker(std::string aUrl)
+{
+	std::string stamp;
+	try { stamp = FetchGuideStamp(aUrl); } catch (...) { stamp.clear(); }
+	std::lock_guard<std::mutex> lock(Mutex);
+	GuideBusy = false;
+	Settings.GuideAskedAt[aUrl] = (int64_t)time(nullptr);
+	if (!stamp.empty()) { Settings.GuideSeen[aUrl] = stamp; }
+	SettingsDirty   = true;
+	SettingsDirtyAt = Now();
+}
+
+// Called every frame from the render thread.
+static void PumpGuideCheck()
+{
+	std::string url;
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		const rc::Rotation* rot = Engine.GetRotation();
+		GuideNote.clear();
+		if (!rot || rot->Source.empty() || rot->GuideModified.empty()) { return; }
+		auto seen = Settings.GuideSeen.find(rot->Source);
+		if (Settings.CheckGuides && seen != Settings.GuideSeen.end() && seen->second != rot->GuideModified)
+		{
+			GuideNote = "The build guide has changed since this rotation was made (guide: " + seen->second + ", rotation made from: " + rot->GuideModified + ")";
+		}
+		if (!Settings.CheckGuides || GuideBusy || InCombat) { return; }
+		auto asked = Settings.GuideAskedAt.find(rot->Source);
+		if (asked != Settings.GuideAskedAt.end() && (int64_t)time(nullptr) - asked->second < 86400) { return; }
+		url = rot->Source;
+		GuideBusy = true;
+		Settings.GuideAskedAt[url] = (int64_t)time(nullptr); // also when it fails: once a day, not once a frame
+	}
+	if (GuideThread.joinable()) { GuideThread.join(); }
+	try { GuideThread = std::thread(GuideWorker, url); }
+	catch (...) { GuideBusy = false; }
+}
+
 // Called every frame from the render thread.
 static void PumpLogReview(uint64_t aNow)
 {
@@ -3279,7 +3462,7 @@ static void RenderQuickMenu()
 {
 	if (ImGui::Checkbox("Show the overlay", &Settings.Enabled)) { MarkDirty(); }
 	if (ImGui::Checkbox("Lock its position", &Settings.Locked)) { MarkDirty(); }
-	if (ImGui::Checkbox("Dynamic mode", &Settings.DynamicMode)) { MarkDirty(); ReselectRotation = true; }
+	ImGui::TextDisabled(WantDynamic() ? "Mode here: dynamic" : "Mode here: fixed order (General tab)");
 	ImGui::Separator();
 	if (ImGui::Selectable("Restart the rotation"))
 	{
@@ -3385,10 +3568,33 @@ static void AddonRender()
 		PendingAlert = std::string("Rotation Coach ") + kVersionText + ": " + kWhatsNew;
 	}
 	PumpLogReview(now);
+	PumpGuideCheck();
 
 	uint32_t prof = MumbleId ? (uint32_t)MumbleId->Profession : 0;
 	uint32_t spec = MumbleId ? MumbleId->Specialization : 0;
 	InCombat = MumbleLink && MumbleLink->Context.IsInCombat;
+	if (InCombat && !WasInCombat && now - LastCombatMs > 3000)
+	{
+		// A fight starts: say what the rotation counts on that is not there yet.
+		std::lock_guard<std::mutex> lock(Mutex);
+		PrefightText.clear();
+		if (const rc::Rotation* rot = Engine.GetRotation())
+		{
+			std::string list;
+			int shown = 0;
+			for (size_t i = 0; i < rot->Skills.size() && shown < 3; i++)
+			{
+				float left = Engine.Remaining((int)i, now);
+				if (rot->Skills[i].Cooldown < 25.0f || left < 4.0f) { continue; }
+				char part[96];
+				snprintf(part, sizeof(part), "%s%s %.0fs", list.empty() ? "" : ", ", rot->Skills[i].Name.c_str(), left);
+				list += part;
+				shown++;
+			}
+			if (!list.empty()) { PrefightText = "Still recharging: " + list; PrefightAt = now; }
+		}
+	}
+	WasInCombat = InCombat;
 	if (InCombat) { LastCombatMs = now; }
 
 	{
@@ -3508,6 +3714,7 @@ static void OpenWebPage(const std::string& aUrl)
 static void DrawStatus()
 {
 	bool arc, rt, keys, dynamic, hasDynamic, boons, build;
+	std::string guide;
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
 		const rc::Rotation* rot = Engine.GetRotation();
@@ -3516,6 +3723,7 @@ static void DrawStatus()
 		keys       = !KeySource.empty();
 		hasDynamic = rot && rot->HasDynamic();
 		dynamic    = Engine.IsDynamic();
+		guide      = GuideNote;
 		boons      = BoonSeenAt != 0;
 		build      = rot != nullptr;
 	}
@@ -3531,7 +3739,8 @@ static void DrawStatus()
 	light(arc, true, "ArcDPS is sending combat events", "No ArcDPS events yet this session (fight something; needs ArcDPS and 'ArcDPS Integration')");
 	light(rt, true, "RealTime API is running", "RealTime API not found (optional: downed state, cutscene pause)");
 	light(keys, false, "Skill keys were read from the game", "Skill keys not read from the game: set them on the Skill keys tab");
-	if (hasDynamic) { light(dynamic, false, "Dynamic mode is on", "Dynamic mode is OFF: the overlay follows the guide's fixed order"); }
+	if (hasDynamic) { light(dynamic, true, "Dynamic mode is on here", "Fixed order here: dynamic mode is switched off for this kind of map (below)"); }
+	if (!guide.empty()) { light(false, true, "", guide.c_str()); }
 	light(boons, true, "Boons are being reported", "No boon report yet (normal when playing alone)");
 	ImGui::Spacing();
 	ImGui::Separator();
@@ -3550,6 +3759,8 @@ static void OptionsGeneral(bool& aChanged)
 	ImGui::SameLine();
 	aChanged |= ImGui::Checkbox("Show in instances", &Settings.ShowInInstance);
 	HelpMarker("Instances are fractals, raids, strikes, dungeons and story. Applies while the position is locked.");
+	aChanged |= ImGui::Checkbox("Check once a day whether the build guide has changed", &Settings.CheckGuides);
+	HelpMarker("Loads the build guide's page (the one 'Open build guide' opens) and reads its 'last modified' date.\nIf it is newer than the version this rotation was made from, the status above says so.\nThe request carries nothing about you, your account or your character.");
 	aChanged |= ImGui::Checkbox("Switch build by the weapons I use", &Settings.AutoBuild);
 	HelpMarker("When an elite spec has more than one build (hammer or spear), three hits with the other build's weapon skills switch to it.\nOnly while the rotation is picked automatically.");
 
@@ -3618,12 +3829,14 @@ static void OptionsGeneral(bool& aChanged)
 		const rc::Rotation* active = Engine.GetRotation();
 		if (active && active->HasDynamic())
 		{
-			if (Settings.DynamicMode && !active->DynStartWeapon.empty())
+			if (WantDynamic() && !active->DynStartWeapon.empty())
 			{
 				if (ImGui::Checkbox("Start by entering the Forge before the pull", &Settings.PrefightOpener)) { aChanged = true; ReselectRotation = true; }
 				HelpMarker("Off: a fight starts on your weapon skills.\nOn: the first tile is Enter Forge, to press before the pull with F1 and F2, as the benchmark guides open.\nEither way, if you enter the Forge first or start on a weapon, the overlay follows what you do.");
 			}
-			if (ImGui::Checkbox("Dynamic mode", &Settings.DynamicMode)) { aChanged = true; ReselectRotation = true; }
+			if (ImGui::Checkbox("Dynamic mode in open world", &Settings.DynOpen)) { aChanged = true; ReselectRotation = true; }
+			ImGui::SameLine();
+			if (ImGui::Checkbox("... in instances", &Settings.DynInstance)) { aChanged = true; ReselectRotation = true; }
 			HelpMarker("On: at every moment the overlay shows the highest-priority skill that is ready, for the weapon or Forge you\nare in. It adapts when you skip something or a skill is recharging.\nOff: it follows the guide's fixed order step by step.\nReadiness is estimated from your own casts; the game does not report cooldowns.");
 		}
 		else if (active) { ImGui::TextDisabled("This rotation has no priorities for dynamic mode; it follows its fixed order."); }
@@ -3785,6 +3998,12 @@ static void OptionsSmart(bool& aChanged)
 	ImGui::Separator();
 	ImGui::Spacing();
 	aChanged |= ImGui::Checkbox("Show a report after each fight", &Settings.ShowReport);
+	if (Settings.ShowReport)
+	{
+		ImGui::SameLine();
+		aChanged |= ImGui::Checkbox("only after a worse one", &Settings.ReportOnlyWorse);
+		HelpMarker("Opens by itself only when the fight was below your recent average, or a skill was cut off.\nThe last report is always in the bar icon's right-click menu.");
+	}
 	HelpMarker("How many steps you hit in order, what you skipped, which instants you forgot and where you stalled.\nIt closes by itself when the next fight starts.");
 	ImGui::SameLine();
 	if (ImGui::Button("Show last report")) { ReportOpen = true; ReportAutoOpened = false; }
@@ -3979,6 +4198,47 @@ static void OptionsAdvanced(bool& aChanged)
 	ImGui::Separator();
 	ImGui::Spacing();
 
+	if (ImGui::CollapsingHeader("What the addon has learned about this build"))
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		const rc::Rotation* rot = Engine.GetRotation();
+		if (!rot) { ImGui::TextDisabled("No build loaded."); }
+		else
+		{
+			ImGui::TextDisabled("Applied by itself and kept between sessions. Recharge: from your casts and the ArcDPS log. Pace: your time from a skill to the next.");
+			ImGui::Columns(5, "##learned", false);
+			ImGui::TextDisabled("Skill"); ImGui::NextColumn();
+			ImGui::TextDisabled("Recharge (file)"); ImGui::NextColumn();
+			ImGui::TextDisabled("learned"); ImGui::NextColumn();
+			ImGui::TextDisabled("Cast (file)"); ImGui::NextColumn();
+			ImGui::TextDisabled("your pace"); ImGui::NextColumn();
+			int rows = 0;
+			for (size_t i = 0; i < rot->Skills.size(); i++)
+			{
+				float cd = Engine.LearnedCooldown((int)i), pace = Engine.LearnedCastOf((int)i);
+				if (cd <= 0.0f && pace <= 0.0f) { continue; }
+				rows++;
+				ImGui::TextUnformatted(rot->Skills[i].Name.c_str()); ImGui::NextColumn();
+				ImGui::Text("%.1fs", rot->Skills[i].Cooldown); ImGui::NextColumn();
+				if (cd > 0.0f) { ImGui::Text("%.1fs", cd); } else { ImGui::TextDisabled("-"); }
+				ImGui::NextColumn();
+				ImGui::Text("%.2fs", rot->Skills[i].Cast); ImGui::NextColumn();
+				if (pace > 0.0f) { ImGui::Text("%.2fs", pace); } else { ImGui::TextDisabled("-"); }
+				ImGui::NextColumn();
+			}
+			ImGui::Columns(1);
+			if (!rows) { ImGui::TextDisabled("Nothing yet. It fills in as you fight."); }
+			if (ImGui::Button("Forget all of it for this build"))
+			{
+				for (size_t i = 0; i < rot->Skills.size(); i++) { Engine.SetLearnedCooldown((int)i, 0.0f); Engine.SetLearnedCast((int)i, 0.0f); }
+				Settings.LearnedCd.erase(rot->File);
+				Settings.LearnedCast.erase(rot->File);
+				aChanged = true;
+			}
+		}
+	}
+	ImGui::Spacing();
+
 	if (ImGui::Button("Open event log")) { ShowLogWindow = true; }
 	HelpMarker("Shows every cast the addon sees and the skill ID the game reported. Use it when a skill is not recognised.");
 
@@ -4134,6 +4394,7 @@ static void AddonUnload()
 		LogPending.Active = false;
 	}
 	if (LogThread.joinable()) { LogThread.join(); } // a log being read finishes first; it is bounded in size
+	if (GuideThread.joinable()) { GuideThread.join(); } // at most the page load's timeouts
 
 	APIDefs->WndProc_Deregister(OnWndProc);
 

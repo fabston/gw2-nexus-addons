@@ -1223,6 +1223,27 @@ int main(int argc, char** argv)
 		CHECK(o.Position() == before);
 	}
 
+	// --- a counted press that has not landed is reported, so the overlay can hold F4 / swap back
+	{
+		rc::Engine w;
+		w.DynamicWanted = true; w.KeyLead = true; w.CooldownScale = 1.0f;
+		w.SetRotation(&rot);
+		int gs2 = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "gs2") { gs2 = (int)i; } }
+		uint64_t n = 220000000;
+		w.SmartRestart(n, true);
+		w.OnCombat(9146, n += 400);
+		CHECK(w.PendingLead(n) == -1);
+		w.OnKey("w2", n += 500);
+		CHECK(w.PendingLead(n + 300) == gs2);
+		w.OnCombat(9081, n += 800);                                  // it lands
+		CHECK(w.PendingLead(n) == -1);
+		CHECK(rot.GuideModified == "2026-11-12T08:55:36+00:00");
+		// pace is something the addon can put back from an earlier session
+		w.SetLearnedCast(gs2, 1.1f);
+		CHECK(fabsf(w.CastTime(gs2) - 1.1f) < 0.001f);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

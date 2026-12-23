@@ -200,6 +200,7 @@ def spear_luminary(base):
     return {
         "name": "Power Luminary Spear / Greatsword (Snow Crows)",
         "source": "https://snowcrows.com/builds/raids/guardian/power-luminary-spear-greatsword",
+        "guide_modified": "Nov 24, 2026",
         "tags": ["Benchmark"],
         "profession": base["profession"],
         "specialization": base["specialization"],

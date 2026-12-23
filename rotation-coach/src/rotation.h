@@ -99,6 +99,7 @@ namespace rc
 	{
 		std::string        Name;
 		std::string        Source;
+		std::string        GuideModified;    // the guide page's own "last modified" stamp when this rotation was made from it
 		std::string        File;
 		std::vector<std::string> Tags;    // labels such as Fractals, shown in front of the name
 		bool               Preferred = false; // wins when several rotations fit the same elite spec equally
@@ -246,7 +247,10 @@ namespace rc
 		// Step at aPosition (absolute, opener first then the loop repeating). nullptr past the end.
 		const Step* StepAt(size_t aPosition) const;
 		std::vector<size_t> Preview(int aCount, uint64_t aNowMs) const;
-		float CastTime(int aSkill) const; // seconds until the next skill usually follows this one: the player's own pace once seen, else the listed cast time // positions of the next steps that will really come up
+		float CastTime(int aSkill) const;
+		float LearnedCastOf(int aSkill) const { return (aSkill >= 0 && (size_t)aSkill < LearnedCast.size()) ? LearnedCast[aSkill] : 0.0f; }
+		void  SetLearnedCast(int aSkill, float aSeconds) { if (aSkill >= 0 && (size_t)aSkill < LearnedCast.size()) { LearnedCast[aSkill] = aSeconds; } }
+		int   PendingLead(uint64_t aNowMs) const; // a weapon skill whose key was counted and whose hit has not landed yet, or -1 // seconds until the next skill usually follows this one: the player's own pace once seen, else the listed cast time // positions of the next steps that will really come up
 		size_t Position() const { return Pos; }
 		// Position of the step the player actually did last, or -1 right after a restart.
 		long long PreviousPosition() const { return PrevPos; }

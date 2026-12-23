@@ -69,6 +69,16 @@ It only displays information. It never presses keys or sends input to the game.
 - **Status** at the top of the General tab: green or red for build, ArcDPS, RealTime API, keys, dynamic mode and boons.
   The overlay itself says "fixed order" when dynamic mode is off.
 - **Trend:** the fight report shows your in-order percentage over the last fights.
+- **Mode per kind of map:** dynamic or fixed order, set separately for open world and for instances (General tab).
+- **Instants stay lit until pressed** (up to 20s, while still ready), so there is time to find the key.
+- **F4 and weapon swap wait:** when one of them is next and the skill you just pressed has not gone off, the tile is
+  greyed with "Wait - let ... go off first". The fight report names skills you cut off this way.
+- **As a fight starts**, a line lists long-recharge skills of the rotation that are not ready yet.
+- **The fight report opens by itself only after a worse fight** than your recent average (Smart help tab).
+- **Guide check:** once a day the build guide's page is loaded and its "last modified" date read; if the guide changed
+  after the rotation was made, the status on the General tab says so. The request carries nothing about you. It can be
+  switched off on the General tab.
+- **What was learned** (Advanced tab): the recharges and your pace per skill, with a button to forget them.
 - **In a full group inside an instance** (fractals, raids, strikes), alacrity is assumed until boons are read from the game.
 - **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
   in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a
