@@ -1056,6 +1056,43 @@ int main(int argc, char** argv)
 		CHECK(k.DynamicState() == "gs");
 	}
 
+	// --- from a 0.5.18 play log: pressing faster than the game casts
+	{
+		rc::Engine k;
+		k.DynamicWanted = true; k.KeyLead = true; k.KeepAhead = 4;
+		k.CooldownScale = 1.0f;                                      // alone, no alacrity: as in the log
+		k.SetRotation(&rot);
+		uint64_t n = 170000000;
+		k.SmartRestart(n, true);
+		k.OnCombat(9146, n += 500);
+		k.OnKey("f4", n += 3000);
+		CHECK(Current(k).Key == "forge3");
+		k.OnKey("w3", n += 800);                                     // 3: counted
+		CHECK(Current(k).Key == "forge4a");
+		k.OnKey("w4", n += 700);                                     // 4 while the staff is still going up: not counted yet
+		CHECK(Current(k).Key == "forge4a");
+		k.OnCombat(76708, n += 200);                                 // the staff lands
+		k.OnKey("w4", n += 200);                                     // 4 again: counted now
+		CHECK(Current(k).Key == "forge4b");
+		k.OnKey("w2", n += 600);                                     // 2 hammered during the blade: the game drops it
+		k.OnKey("w2", n += 400);
+		CHECK(Current(k).Key == "forge4b");                          // ... and so does the overlay
+		k.OnCombat(76924, n += 100);
+		k.OnCombat(77366, n += 700);                                 // Lucent Thrust lands
+		CHECK(Current(k).Key == "forge2a");                          // Dazzling Hammer is still owed: no "exit" yet
+
+		// Leaving, then F4 again 9.4s later: the Forge needs 10s. The press does nothing in game, and nothing here.
+		k.OnKey("w2", n += 300); k.OnCombat(77339, n += 500);
+		k.OnKey("w2", n += 300); k.OnCombat(76910, n += 400);
+		k.OnKey("f4", n += 300);
+		CHECK(k.DynamicState() == "gs");
+		uint64_t left = n;
+		k.OnKey("f4", left + 9400);
+		CHECK(k.DynamicState() == "gs");
+		k.OnKey("f4", left + 10100);
+		CHECK(k.DynamicState() == "forge");
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

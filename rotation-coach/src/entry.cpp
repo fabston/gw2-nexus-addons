@@ -195,10 +195,9 @@ static std::atomic<uint32_t>     ArcActivationCounts[2];
 static std::atomic<uint32_t>     ArcTargetMsgs[2];        // "new target" messages (no event attached)
 static std::atomic<uint32_t>     ArcAgeMs[2];             // how old the last combat event was when it arrived
 static std::atomic<uint32_t>     ArcAgeMaxMs[2];
-static std::atomic<uint32_t>     AreaDelayMs{ 0 };        // how far the slow feed runs behind the fast one, measured from hits both report
+static std::atomic<uint32_t>     AreaDelayMs{ 0 };        // how far the slow feed runs behind the fast one
+static std::atomic<int64_t>      ArcClockOffset{ INT64_MAX }; // ArcDPS's event clock against this process's, see OnArcEvent
 static std::atomic<int64_t>      ArcRawDelta[2];          // clock now minus the event's own time field, last combat event (diagnostics)
-struct SeenHit { uint32_t Skill; int32_t Value; uint64_t Target; uint64_t At; bool Used; };
-static std::deque<SeenHit>       LocalHits;               // guarded by Mutex
 static uint64_t                  ArcLocalBuffAt = 0;      // the fast feed carries buff applications too
 static uint64_t                  ArcTargetId    = 0;      // enemy the player last hit (ArcDPS id)
 static uint32_t                  ArcTargetSpecies = 0;
@@ -269,7 +268,7 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "a clearer Nexus bar icon, auto attacks no longer skip steps, and F skills can be confirmed by their buff.";
+static const char* const kWhatsNew    = "the queue no longer runs ahead when you press faster than the game casts, and F4 or weapon swap pressed too early is ignored.";
 static std::atomic<bool> TypingInOverlay{ false }; // an ImGui text field has the keyboard (set each frame)
 
 static uint64_t Now() { return GetTickCount64(); }
@@ -1216,18 +1215,21 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 	uint32_t age = 0;
 	if (!ev->IsStatechange || buffState)
 	{
-		uint32_t measured = (uint32_t)timeGetTime() - (uint32_t)ev->Time;
-		ArcRawDelta[feed] = (int64_t)timeGetTime() - (int64_t)ev->Time;
-		if (measured > 0 && measured < 10000)
+		// The time field does not run on this process's clock (a play log showed a constant offset of minutes),
+		// but it does tick in milliseconds. The smallest "clock now minus time field" ever seen on the fast feed
+		// is that offset; anything above it is how late this event arrived.
+		int64_t raw = (int64_t)timeGetTime() - (int64_t)ev->Time;
+		ArcRawDelta[feed] = raw;
+		int64_t offset = ArcClockOffset.load();
+		if (feed == 0 && (offset == INT64_MAX || raw < offset || raw - offset > 10000)) { ArcClockOffset = raw; offset = raw; }
+		if (offset != INT64_MAX && raw >= offset && raw - offset < 10000)
 		{
-			age = measured;
+			age = (uint32_t)(raw - offset);
 			ArcAgeMs[feed] = age;
 			if (age > ArcAgeMaxMs[feed]) { ArcAgeMaxMs[feed] = age; }
+			if (feed == 1) { AreaDelayMs = age; }
 		}
 	}
-	// Where the time field is of no use (it has been, in practice), the slow feed's delay is known from the
-	// hits that both feeds report: the same hit, seen twice, some seconds apart.
-	if (!age && feed == 1) { age = AreaDelayMs.load(); }
 
 	// Alacrity (30328) and quickness (1187) on the player, whoever applied them. Since mid-2026 ArcDPS reports
 	// buffs as their own record types; older builds flagged an ordinary combat record instead. Both are read.
@@ -1438,29 +1440,6 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		}
 	}
 	if (ev->Result == kArcResultDefiance) { return; } // not a strike
-	if (ev->Result <= ArcDPS::CBTR_GLANCE && ev->Value != 0)
-	{
-		std::lock_guard<std::mutex> lock(Mutex);
-		uint64_t now    = Now();
-		uint64_t target = data->dst ? (uint64_t)data->dst->ID : 0;
-		if (!area)
-		{
-			LocalHits.push_back(SeenHit{ ev->SkillID, ev->Value, target, now, false });
-			while (LocalHits.size() > 256 || (!LocalHits.empty() && now - LocalHits.front().At > 8000)) { LocalHits.pop_front(); }
-		}
-		else
-		{
-			for (SeenHit& hit : LocalHits)
-			{
-				if (hit.Used || hit.Skill != ev->SkillID || hit.Value != ev->Value || hit.Target != target) { continue; }
-				hit.Used = true;
-				uint32_t sample = (uint32_t)(now - hit.At);
-				uint32_t old    = AreaDelayMs.load();
-				AreaDelayMs = old ? (old * 7 + sample) / 8 : sample;
-				break;
-			}
-		}
-	}
 	if (delayedCopy) { return; }
 	if (ev->Result == kArcResultSkillUse)
 	{
@@ -1913,7 +1892,7 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 					 IM_COL32(255, 220, 120, (int)(255 * alpha)), "?", alpha);
 	}
 
-	if (aStyle.Cooldown > 0.5f && !aStyle.Done)
+	if (aStyle.Cooldown > 0.15f && !aStyle.Done)
 	{
 		char text[8];
 		snprintf(text, sizeof(text), "%.0f", ceilf(aStyle.Cooldown));
@@ -3633,7 +3612,7 @@ static std::string BuildDiagnosticsLocked()
 		out << "; old-format buffs " << ArcBuffCounts[feed] << ", activations " << ArcActivationCounts[feed] << ", target messages " << ArcTargetMsgs[feed]
 			<< "; event age last " << ArcAgeMs[feed] << "ms, max " << ArcAgeMaxMs[feed] << "ms\n";
 	}
-	out << "slow feed delay measured from repeated hits: " << AreaDelayMs.load() << "ms; raw clock minus time field: local " << ArcRawDelta[0].load()
+	out << "slow feed delay: " << AreaDelayMs.load() << "ms; raw clock minus time field: local " << ArcRawDelta[0].load()
 		<< ", area " << ArcRawDelta[1].load() << "\n";
 	out << "break bars: " << Settings.BarSpecies.size() << " enemy kind(s) remembered, current target species " << ArcTargetSpecies << "\n";
 	out << "key file: " << (KeySource.empty() ? "none read" : fs::path(KeySource).filename().string()) << "\n";

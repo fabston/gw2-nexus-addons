@@ -1368,6 +1368,10 @@ namespace rc
 			const Skill& skill = Rot->Skills[step->Skill];
 			if (skill.Slot == aSlot && skill.DetectMode != Detect::Combat)
 			{
+				// Weapon swap and entering a kit do nothing in game while they recharge, and there is no event to say
+				// so afterwards: a press that comes early must not move the stance. The player presses again.
+				// (a recharge that this very press started, a few lines up, does not count)
+				if (IsDynamic() && !skill.To.empty() && LastCast[step->Skill] != aNowMs && Remaining(step->Skill, aNowMs) > 0.15f) { return Match::None; }
 				if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
 				LastAccept[step->Skill] = aNowMs;
 				// in dynamic mode the press must start the recharge at once, or the plan would offer the skill again
@@ -1392,7 +1396,7 @@ namespace rc
 				bool leaves = skill.To == "weapon";
 				if (leaves != inKit) { continue; }                 // leave only from a kit; swap or enter only from a weapon
 				// still recharging: the press did nothing (a recharge that started with this very press does not count)
-				if (LastCast[i] != aNowMs && Remaining((int)i, aNowMs) > 0.5f) { continue; }
+				if (LastCast[i] != aNowMs && Remaining((int)i, aNowMs) > 0.15f) { continue; }
 				if (LastAccept[i] && aNowMs - LastAccept[i] < skill.DedupeMs) { return Match::Duplicate; }
 				LastAccept[i] = aNowMs;
 				NoteCast({ (int)i }, aNowMs);
@@ -1418,6 +1422,13 @@ namespace rc
 			const Step* head   = StepAt(Pos);
 			auto        stance = Rot->Dyn.find(D.State);
 			bool        mashed = LeadSlot == aSlot && aNowMs >= LeadSlotAt && aNowMs - LeadSlotAt < 350;
+			// One press ahead of the game at most. The game queues a single skill, and a key pressed while two are
+			// already under way is simply dropped: counting it would move the queue past a skill that never fires.
+			// Once the hit of the last counted press lands, the next press counts again.
+			for (size_t i = 0; i < LeadAt.size() && !mashed; i++)
+			{
+				mashed = LeadAt[i] && aNowMs >= LeadAt[i] && aNowMs - LeadAt[i] < 3500;
+			}
 			if (head && !mashed && stance != Rot->Dyn.end() && stance->second.Filler != head->Skill &&
 				Rot->Skills[head->Skill].Slot == aSlot && Rot->Skills[head->Skill].DetectMode == Detect::Combat &&
 				!LeadAt[head->Skill] && Remaining(head->Skill, aNowMs) <= 0.3f)
