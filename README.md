@@ -45,8 +45,17 @@ It only displays information. It never presses keys or sends input to the game.
 - **Alacrity and quickness are read from the game** once a boon event on you has been seen: recharges and predicted
   cast times follow them, so estimates are right both alone and in a group.
 - **A cast the game refuses** (out of range, obstructed; needs RealTime API) is taken back and shown as a short notice.
-- **Break bar prompt** (needs RealTime API): when one of your hits takes points off a defiance bar, the overlay shows the
-  crowd-control skills that are ready for a few seconds.
+- **Break bar prompt:** when one of your hits takes points off a defiance bar, the overlay shows the crowd-control
+  skills that are ready. The kind of enemy is remembered, and the next fight against one starts with a reminder.
+- **The queue moves when you press the key** of the skill it asks for, and the hit that follows confirms it. A press that
+  nothing follows is taken back. The steps shown ahead keep their order.
+- **After a fight, the ArcDPS log is checked** (Smart help tab, on by default; ArcDPS must be saving logs, which it does
+  for bosses and golems unless told to log everything). The live feed has had no cast starts or weapon swaps since
+  September 2026; the log file has. The addon learns skill IDs it lacked, corrects recharges it estimated too long, and
+  adds a line to the fight report. The file is only read on your computer.
+- **Nexus bar icon:** click to show or hide the overlay; right-click for lock, dynamic mode, restart, the full rotation
+  and the last report (Look tab to turn it off).
+- **Skill keys are re-read** when the game's bind file changes, without reloading the addon.
 - **In a full group inside an instance** (fractals, raids, strikes), alacrity is assumed until boons are read from the game.
 - **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
   in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a

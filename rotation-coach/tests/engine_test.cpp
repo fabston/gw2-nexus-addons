@@ -957,6 +957,30 @@ int main(int argc, char** argv)
 		CHECK(Current(k).Key == "forge2a");
 	}
 
+	// --- an event that arrives late starts the recharge when it happened, not when it arrived
+	{
+		rc::Engine a;
+		a.SetRotation(&rot);
+		int ww = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "gs2") { ww = (int)i; } }
+		uint64_t n = 140000000;
+		a.EventAgeMs = 2000;
+		a.OnCombat(9081, n);                                         // Whirling Wrath, reported two seconds late
+		a.EventAgeMs = 0;
+		float onTime = a.EffectiveCooldown(ww);
+		CHECK(fabsf(a.Remaining(ww, n) - (onTime - 2.0f)) < 0.05f);
+		rc::Engine b;
+		b.SetRotation(&rot);
+		b.OnCombat(9081, n);                                         // the same, reported at once
+		CHECK(fabsf(b.Remaining(ww, n) - onTime) < 0.05f);
+		// an absurd age is ignored, and the cast never moves before the previous one
+		rc::Engine c;
+		c.SetRotation(&rot);
+		c.EventAgeMs = 60000;
+		c.OnCombat(9081, n);
+		CHECK(fabsf(c.Remaining(ww, n) - onTime) < 0.05f);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

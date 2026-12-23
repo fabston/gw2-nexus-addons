@@ -255,6 +255,7 @@ namespace rc
 		bool  PrefightOpener = false; // start in the rotation's pre-fight stance (enter the Forge before the pull)
 		bool  SkipRecharging = true; // also move past required steps whose skill is estimated to be recharging
 		bool  DynamicWanted  = false; // use the rotation's priorities when it has them (the addon turns this on)
+		uint32_t EventAgeMs  = 0;     // set around OnCombat: how long ago the event really happened (its own timestamp), so the recharge starts then
 		bool  KeyLead        = false; // dynamic mode: pressing the key of the skill being asked for moves the queue on at once; the hit confirms it
 		int   KeepAhead      = 0;     // dynamic mode: how many predicted steps (the current one included) stay as shown while they can still be done
 

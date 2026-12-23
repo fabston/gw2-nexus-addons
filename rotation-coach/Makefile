@@ -20,7 +20,7 @@ CXXFLAGS := $(VERDEFS) -std=c++17 -O2 -Wall -Wextra -Wno-unused-parameter -Wno-c
             -Ivendor -Ivendor/imgui -Ibuild -Isrc
 LDFLAGS  := -shared -static -static-libgcc -static-libstdc++ -Wl,--gc-sections -s -lwinmm
 
-SRC      := src/entry.cpp src/rotation.cpp src/gamebinds.cpp src/sound.cpp
+SRC      := src/entry.cpp src/rotation.cpp src/gamebinds.cpp src/sound.cpp src/evtc.cpp
 IMGUI    := vendor/imgui/imgui.cpp vendor/imgui/imgui_draw.cpp vendor/imgui/imgui_tables.cpp vendor/imgui/imgui_widgets.cpp
 OBJ      := $(patsubst %.cpp,build/obj/%.o,$(SRC) $(IMGUI))
 
@@ -54,13 +54,18 @@ build/obj/%.o: %.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -ffunction-sections -fdata-sections -c $< -o $@
 
-test: build/engine_test
+test: build/engine_test build/evtc_test
 	./build/engine_test rotations/power_luminary.json rotations/power_luminary_spear.json
+	./build/evtc_test tests/data
 	@for f in $(ROTATIONS); do ./build/engine_test $$f --parse || exit 1; done
 
 build/engine_test: tests/engine_test.cpp src/rotation.cpp src/rotation.h src/gamebinds.cpp src/gamebinds.h
 	@mkdir -p build
 	$(HOSTCXX) -std=c++17 -O1 -Wall -Ivendor -Isrc tests/engine_test.cpp src/rotation.cpp src/gamebinds.cpp -o $@
+
+build/evtc_test: tests/evtc_test.cpp src/evtc.cpp src/evtc.h
+	@mkdir -p build
+	$(HOSTCXX) -std=c++17 -O1 -Wall -Isrc tests/evtc_test.cpp src/evtc.cpp -o $@
 
 # Clean build + tests, then stages the DLL in ../dist ready to attach to a GitHub release.
 release:

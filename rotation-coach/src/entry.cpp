@@ -9,11 +9,13 @@
 #include <windows.h>
 #include <shlobj.h>
 #include <shellapi.h>
+#include <mmsystem.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <atomic>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +23,7 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "nexus/Nexus.h"
@@ -32,6 +35,7 @@
 
 #include "rotation.h"
 #include "gamebinds.h"
+#include "evtc.h"
 #include "sound.h"
 #include "rotations.inc" // generated: kBuiltIn[] = every file in rotations/
 
@@ -117,6 +121,10 @@ struct Settings_t
 	int         MaxHealth        = 0;     // the player's full health, for the health estimate; 0 = not given
 	int         BurstPct         = 35;    // warn when this share of health was lost within four seconds
 	std::map<std::string, std::map<std::string, float>> LearnedCd; // rotation file -> skill key -> learned recharge (s)
+	std::vector<uint32_t> BarSpecies;      // enemy kinds seen with a break bar: called out at the start of the next fight
+	bool        ReadArcLogs      = true;  // after a fight, read the ArcDPS log file for the casts the live feed lacks
+	bool        QuickAccess      = true;  // an icon in the Nexus bar with a right-click menu
+	std::string LastVersion;               // for the one-time "what's new" note
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
 };
@@ -162,6 +170,7 @@ static uint32_t                  RtSelfId       = 0;
 // Live state for alerts and smart restarts (guarded by Mutex).
 static float                     SelfHealth     = -1.0f; // percent; -1 = the game never reported it
 static bool                      SelfDown       = false;
+static uint64_t                  SelfDownAt     = 0;
 static uint32_t                  RtTarget       = 0;     // enemy the player last damaged (RealTime API id)
 static uint64_t                  LastKillMs     = 0;
 static RTAPI::RealTimeData*      RtData         = nullptr;
@@ -177,6 +186,19 @@ static float                     RtEnergy       = -1.0f; // last energy value re
 static uint32_t                  RtAgentEvents  = 0;
 
 // Boons on the player, from ArcDPS's (delayed) feed. Alacrity shortens every recharge, quickness every cast.
+// What ArcDPS actually sends, per feed (0 = local, 1 = area) and kind: a diagnostics paste then shows which
+// event types exist at all on this setup. Written from the event thread, read when the paste is built.
+static std::atomic<uint32_t>     ArcStateCounts[2][256];
+static std::atomic<uint32_t>     ArcResultCounts[2][32];
+static std::atomic<uint32_t>     ArcBuffCounts[2];        // old-format buff events (no state change)
+static std::atomic<uint32_t>     ArcActivationCounts[2];
+static std::atomic<uint32_t>     ArcTargetMsgs[2];        // "new target" messages (no event attached)
+static std::atomic<uint32_t>     ArcAgeMs[2];             // how old the last combat event was when it arrived
+static std::atomic<uint32_t>     ArcAgeMaxMs[2];
+static uint64_t                  ArcLocalBuffAt = 0;      // the fast feed carries buff applications too
+static uint64_t                  ArcTargetId    = 0;      // enemy the player last hit (ArcDPS id)
+static uint32_t                  ArcTargetSpecies = 0;
+static std::map<uint64_t, uint64_t> BarAnnounced;         // enemy id -> when its break bar was last called out
 static uint64_t                  BoonSeenAt     = 0;     // any boon event on the player: the feed carries them
 static uint64_t                  AlacrityUntil  = 0;
 static uint64_t                  QuicknessUntil = 0;
@@ -239,6 +261,12 @@ static bool                      ReselectRotation = true;
 
 struct IconTex { Texture_t* Tex = nullptr; uint64_t LastTry = 0; };
 static std::map<std::string, IconTex> Icons;
+
+#define RC_STR2(x) #x
+#define RC_STR(x) RC_STR2(x)
+static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
+static const char* const kWhatsNew    = "boons are read again, sharper text, a Nexus bar icon (right-click it), and casts are checked against the ArcDPS log after each fight.";
+static std::atomic<bool> TypingInOverlay{ false }; // an ImGui text field has the keyboard (set each frame)
 
 static uint64_t Now() { return GetTickCount64(); }
 
@@ -409,6 +437,17 @@ static void LoadSettings()
 			Settings.PrefightOpener = j.value("prefight_opener", Settings.PrefightOpener);
 			Settings.MaxHealth   = std::clamp(j.value("max_health", Settings.MaxHealth), 0, 100000);
 			Settings.BurstPct    = std::clamp(j.value("burst_pct", Settings.BurstPct), 10, 90);
+			Settings.ReadArcLogs = j.value("read_arc_logs", Settings.ReadArcLogs);
+			Settings.QuickAccess = j.value("quick_access", Settings.QuickAccess);
+			Settings.LastVersion = j.value("last_version", std::string());
+			Settings.BarSpecies.clear();
+			if (j.contains("bar_species") && j["bar_species"].is_array())
+			{
+				for (const auto& species : j["bar_species"])
+				{
+					if (species.is_number_unsigned() && Settings.BarSpecies.size() < 400) { Settings.BarSpecies.push_back(species.get<uint32_t>()); }
+				}
+			}
 			// recharge learned by older versions could be wrong (duplicate feed, or inflated by slow play): start over once
 			if (j.value("learned_cd_rev", 1) >= 4 && j.contains("learned_cd") && j["learned_cd"].is_object())
 			{
@@ -521,6 +560,10 @@ static void SaveSettings()
 		j["prefight_opener"] = Settings.PrefightOpener;
 		j["max_health"]   = Settings.MaxHealth;
 		j["burst_pct"]    = Settings.BurstPct;
+		j["read_arc_logs"] = Settings.ReadArcLogs;
+		j["quick_access"] = Settings.QuickAccess;
+		j["last_version"] = Settings.LastVersion;
+		j["bar_species"]  = Settings.BarSpecies;
 		j["learned_cd_rev"] = 4; // 4: stored without the alacrity factor, which is applied live
 		j["learned_cd"] = json::object();
 		for (const auto& file : Settings.LearnedCd)
@@ -1010,7 +1053,7 @@ static void NoteSlotEvidenceLocked(int aSkill, const std::string& aSlot, int aWe
 	if (score >= 3) { RemapSlotLocked(rot, skill, aSlot); }
 }
 
-static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, const char* aName, bool aIsBuff, bool aHitOnly = false)
+static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, const char* aName, bool aIsBuff, bool aHitOnly = false, uint32_t aAgeMs = 0)
 {
 	std::lock_guard<std::mutex> lock(Mutex);
 	uint64_t now = Now();
@@ -1072,7 +1115,9 @@ static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, con
 		}
 	}
 
+	Engine.EventAgeMs = aAgeMs;
 	rc::Match result = Engine.OnCombat(aId, now, aHitOnly);
+	Engine.EventAgeMs = 0;
 	if (aIsBuff && result == rc::Match::None && !Settings.LogBuffs) { return; }
 	PushLog(aSource, aKind, aId, aName, result);
 }
@@ -1100,6 +1145,7 @@ static void SetDownLocked(bool aDown, const char* aSource)
 {
 	if (aDown == SelfDown) { return; }
 	SelfDown = aDown;
+	if (aDown) { SelfDownAt = Now(); }
 	LogStateLocked(aSource, "state", aDown ? "Downed" : "Back up");
 	if (!aDown) { Engine.SmartRestart(Now()); }
 }
@@ -1119,16 +1165,84 @@ static void NoteDamageTakenLocked(float aAmount)
 static uint64_t ArcLocalAt = 0;
 static uint64_t IncomingLocalAt = 0; // last hit on the player seen on the fast feed
 
+// Record types ArcDPS added after the vendored header was written (evtc README, enum cbtstatechange).
+static const uint8_t kArcBuffInitial = 18, kArcBuffApply = 69, kArcBuffChange = 70, kArcBuffRemoveAll = 72;
+// ... and combat results by their current numbers: damage to a defiance bar, and "skill used".
+static const uint8_t kArcResultDefiance = 10, kArcResultSkillUse = 11;
+
+// Caller must hold Mutex. An enemy kind seen with a break bar is remembered, so the next fight against one
+// starts with a reminder to keep crowd control ready.
+static void NoteBarSpeciesLocked(uint32_t aSpecies)
+{
+	if (!aSpecies || std::find(Settings.BarSpecies.begin(), Settings.BarSpecies.end(), aSpecies) != Settings.BarSpecies.end()) { return; }
+	if (Settings.BarSpecies.size() >= 400) { Settings.BarSpecies.erase(Settings.BarSpecies.begin()); }
+	Settings.BarSpecies.push_back(aSpecies);
+	SettingsDirty   = true;
+	SettingsDirtyAt = Now();
+}
+
 static void OnArcEvent(void* aArgs, const char* aSource)
 {
 	EvCombatData* data = (EvCombatData*)aArgs;
+	const int feed = strcmp(aSource, "arc-area") == 0 ? 1 : 0;
+	if (data && !data->ev) { ArcTargetMsgs[feed]++; } // ArcDPS's "target changed" message has no event attached
 	if (!data || !data->ev) { return; }
 	ArcDPS::CombatEvent* ev = data->ev;
 	bool self = data->src && data->src->IsSelf;
 
-	// alacrity (30328) and quickness (1187) on the player, whoever applied them
-	if (ev->Buff && !ev->BuffDamage && !ev->IsStatechange && !ev->IsActivation && data->dst && data->dst->IsSelf &&
-		(ev->SkillID == 30328 || ev->SkillID == 1187))
+	const bool buffState = ev->IsStatechange == kArcBuffInitial || (ev->IsStatechange >= kArcBuffApply && ev->IsStatechange <= kArcBuffRemoveAll);
+	ArcStateCounts[feed][(uint8_t)ev->IsStatechange]++;
+	if (!ev->IsStatechange)
+	{
+		if (ev->IsActivation) { ArcActivationCounts[feed]++; }
+		else if (ev->Buff)    { ArcBuffCounts[feed]++; }
+		else                  { ArcResultCounts[feed][std::min<uint32_t>((uint32_t)ev->Result, 31)]++; }
+	}
+
+	// Every event is stamped with the moment it happened (timeGetTime). The difference to now is how late it
+	// arrived: a few milliseconds on the fast feed, seconds on the slow one. Other record types use the field
+	// for other data, so only combat and buff records are measured.
+	uint32_t age = 0;
+	if (!ev->IsStatechange || buffState)
+	{
+		uint32_t measured = (uint32_t)timeGetTime() - (uint32_t)ev->Time;
+		if (measured < 10000)
+		{
+			age = measured;
+			ArcAgeMs[feed] = age;
+			if (age > ArcAgeMaxMs[feed]) { ArcAgeMaxMs[feed] = age; }
+		}
+	}
+
+	// Alacrity (30328) and quickness (1187) on the player, whoever applied them. Since mid-2026 ArcDPS reports
+	// buffs as their own record types; older builds flagged an ordinary combat record instead. Both are read.
+	const bool boonId = ev->SkillID == 30328 || ev->SkillID == 1187;
+	if (boonId && buffState)
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		uint64_t  now   = Now();
+		uint64_t  at    = now - std::min<uint64_t>(age, now);
+		uint64_t& until = ev->SkillID == 30328 ? AlacrityUntil : QuicknessUntil;
+		bool onMe = data->dst && data->dst->IsSelf;
+		if ((ev->IsStatechange == kArcBuffApply || ev->IsStatechange == kArcBuffInitial) && onMe)
+		{
+			// both boons stack in duration: each application adds its time to what is left
+			BoonSeenAt = now;
+			uint64_t duration = (uint64_t)std::clamp(ev->Value, 0, 30000);
+			until = std::min(std::max(until, at) + duration, at + 30000);
+		}
+		else if (ev->IsStatechange == kArcBuffChange && onMe)
+		{
+			BoonSeenAt = now;
+			until = at + std::min<uint64_t>(ev->OverstackValue, 30000); // the record carries the new duration
+		}
+		else if (ev->IsStatechange == kArcBuffRemoveAll && self) // here the source is the agent losing the buff
+		{
+			BoonSeenAt = now;
+			until = now;
+		}
+	}
+	else if (boonId && ev->Buff && !ev->BuffDamage && !ev->IsStatechange && !ev->IsActivation && data->dst && data->dst->IsSelf)
 	{
 		std::lock_guard<std::mutex> lock(Mutex);
 		uint64_t  now   = Now();
@@ -1137,12 +1251,27 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		if (ev->IsBuffRemove) { until = now; }
 		else
 		{
-			// the event carries the duration; this feed runs about 2.6s late
 			uint64_t duration = (uint64_t)std::clamp(ev->Value, 0, 30000);
-			uint64_t ends     = now + (duration > 2600 ? duration - 2600 : 0);
+			uint64_t ends     = now + (duration > age ? duration - age : 0);
 			if (ends > until) { until = ends; }
 		}
 	}
+
+	// A buff the player just put up is evidence that the skill granting it was used: the only evidence there is
+	// for stances and signets that never hit anything. Taken from the fast feed; from the slow one only when the
+	// fast one carries no buffs at all (a late copy must not count the cast a second time).
+	if ((ev->IsStatechange == kArcBuffApply) && self && !boonId)
+	{
+		bool use = feed == 0;
+		{
+			std::lock_guard<std::mutex> lock(Mutex);
+			if (feed == 0) { ArcLocalBuffAt = Now(); }
+			else           { use = !ArcLocalBuffAt; }
+		}
+		if (use) { ArcEventsSeen++; FeedCombat(aSource, "buff", ev->SkillID, data->skillname, true, false, age); }
+		return;
+	}
+	if (buffState) { return; }
 
 	if (ev->IsStatechange)
 	{
@@ -1203,7 +1332,7 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 	}
 	ArcEventsSeen++;
 
-	bool area = strcmp(aSource, "arc-area") == 0;
+	bool area = feed == 1;
 	if (!area) { ArcLocalAt = Now(); }
 	bool delayedCopy = area && ArcLocalAt && Now() - ArcLocalAt < 15000;
 
@@ -1224,10 +1353,45 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		OnTargetKilled(aSource); // reported in place of a damage strike when the player's hit kills
 		return;
 	}
+	// Who is being hit: an NPC carries its species in the profession field (elite spec 0xFFFFFFFF marks an NPC).
+	if (data->dst && !data->dst->IsSelf && data->dst->ID)
+	{
+		bool     npc     = data->dst->Specialization == 0xFFFFFFFFu && (data->dst->Profession >> 16) != 0xFFFFu;
+		uint32_t species = npc ? (data->dst->Profession & 0xFFFFu) : 0;
+		std::lock_guard<std::mutex> lock(Mutex);
+		uint64_t now = Now();
+		ArcTargetId      = data->dst->ID;
+		ArcTargetSpecies = species;
+		if (ev->Result == kArcResultDefiance)
+		{
+			BreakbarAt = now; // one of the player's hits took points off a defiance bar
+			NoteBarSpeciesLocked(species);
+			BarAnnounced[data->dst->ID] = now;
+		}
+		else if (species && std::find(Settings.BarSpecies.begin(), Settings.BarSpecies.end(), species) != Settings.BarSpecies.end())
+		{
+			// known from an earlier fight to have a bar: say so once, when the fight with it starts
+			uint64_t& said = BarAnnounced[data->dst->ID];
+			if (!said || now - said > 120000)
+			{
+				said       = now;
+				NoticeText = "This enemy has a break bar: keep crowd control ready";
+				NoticeAt   = now;
+			}
+			if (BarAnnounced.size() > 200) { BarAnnounced.clear(); }
+		}
+	}
+	if (ev->Result == kArcResultDefiance) { return; } // not a strike
 	if (delayedCopy) { return; }
+	if (ev->Result == kArcResultSkillUse)
+	{
+		// ArcDPS's "skill used" signal: a cast, whether or not anything was hit
+		FeedCombat(aSource, "use", ev->SkillID, data->skillname, false, false, age);
+		return;
+	}
 	// When the RealTime API is reporting cast starts, a hit only confirms the cast it belongs to.
 	bool castsReported = RtCastAt && Now() - RtCastAt < 15000;
-	FeedCombat(aSource, "hit", ev->SkillID, data->skillname, false, castsReported);
+	FeedCombat(aSource, "hit", ev->SkillID, data->skillname, false, castsReported, age);
 }
 
 static void OnArcLocal(void* aArgs) { OnArcEvent(aArgs, "arc-local"); }
@@ -1433,10 +1597,14 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 			if (lParam & (1 << 30)) { return 1; } // auto-repeat while held
 			vk = (UINT)wParam;
 			break;
+		// Windows turns the second of two quick presses into a "double click" message when the window asks for
+		// them. It is still a press: without these, a fast second Mouse4/5 press would be lost.
 		case WM_MBUTTONDOWN:
+		case WM_MBUTTONDBLCLK:
 			vk = VK_MBUTTON;
 			break;
 		case WM_XBUTTONDOWN:
+		case WM_XBUTTONDBLCLK:
 			vk = GET_XBUTTON_WPARAM(wParam) == XBUTTON1 ? VK_XBUTTON1 : VK_XBUTTON2;
 			break;
 		default:
@@ -1446,6 +1614,7 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 	if (!Settings.Enabled || !MumbleLink) { return 1; }
 	if (!Settings.KeyAdvance && !Settings.LearnIds) { return 1; }
 	if (MumbleLink->Context.IsTextboxFocused || MumbleLink->Context.IsMapOpen) { return 1; }
+	if (TypingInOverlay.load()) { return 1; } // typing into a Nexus or addon text field, not playing
 
 	for (int i = 0; i < kSlotCount; i++)
 	{
@@ -1454,7 +1623,7 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		// Out of combat only one key matters: F4 in dynamic mode, because the benchmark openers enter the Forge
 		// before the pull. Everything else is ignored there (weapon swap has no recharge out of combat, and
 		// skills pressed while running around are not rotation steps).
-		if (!InCombat)
+		if (!InCombat && Now() - LastCombatMs > 1500)
 		{
 			if (strcmp(kSlots[i], "swap") == 0)
 			{
@@ -1556,9 +1725,21 @@ static Texture_t* GetIcon(const std::string& aIcon)
 	return (icon.Tex && icon.Tex->Resource) ? icon.Tex : nullptr;
 }
 
+// The font to draw text of a given pixel size with. Nexus keeps the game's typeface loaded at two sizes; drawing
+// with the one at or just above the wanted size keeps letters sharp, where stretching one small font blurs them.
+static ImFont* TextFont(float aSize)
+{
+	ImFont* normal = NexusLink ? (ImFont*)NexusLink->Font : nullptr;
+	ImFont* big    = NexusLink ? (ImFont*)NexusLink->FontBig : nullptr;
+	if (normal && normal->FontSize + 0.5f >= aSize) { return normal; }
+	if (big)    { return big; }
+	if (normal) { return normal; }
+	return ImGui::GetFont();
+}
+
 static void OutlinedText(ImDrawList* aDl, float aSize, ImVec2 aPos, ImU32 aCol, const char* aText, float aAlpha)
 {
-	ImFont* font   = ImGui::GetFont();
+	ImFont* font   = TextFont(aSize);
 	ImU32   shadow = IM_COL32(0, 0, 0, (int)(230 * aAlpha));
 	float   o      = std::max(1.0f, aSize / 14.0f);
 	aDl->AddText(font, aSize, ImVec2(aPos.x - o, aPos.y), shadow, aText);
@@ -1626,8 +1807,8 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 		aDl->AddRectFilled(aPos, max, IM_COL32(20, 22, 28, (int)(220 * alpha)), rounding);
 		std::string label = aSkill.Set == "swap" ? "SWAP" : aSkill.Name.substr(0, 4);
 		float  fontSize = aSize * 0.30f;
-		ImVec2 size     = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str());
-		aDl->AddText(ImGui::GetFont(), fontSize, ImVec2(aPos.x + (aSize - size.x) * 0.5f, aPos.y + (aSize - size.y) * 0.5f),
+		ImVec2 size     = TextFont(fontSize)->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str());
+		aDl->AddText(TextFont(fontSize), fontSize, ImVec2(aPos.x + (aSize - size.x) * 0.5f, aPos.y + (aSize - size.y) * 0.5f),
 					 SetColor(aSkill.Set, alpha), label.c_str());
 	}
 
@@ -1639,7 +1820,7 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 		if (key && key[0])
 		{
 			float  fontSize = std::max(11.0f, aSize * 0.34f);
-			ImVec2 size     = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, key);
+			ImVec2 size     = TextFont(fontSize)->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, key);
 			float  room     = aSize * 0.86f; // long labels such as "Mouse5" shrink to stay inside the icon
 			if (size.x > room) { fontSize = std::max(8.0f, fontSize * room / size.x); }
 			OutlinedText(aDl, fontSize, ImVec2(aPos.x + aSize * 0.08f, aPos.y + aSize * 0.03f), tint, key, alpha);
@@ -1658,7 +1839,7 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 		char text[8];
 		snprintf(text, sizeof(text), "%.0f", ceilf(aStyle.Cooldown));
 		float  fontSize = std::max(11.0f, aSize * 0.42f);
-		ImVec2 size     = ImGui::GetFont()->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
+		ImVec2 size     = TextFont(fontSize)->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
 		aDl->AddRectFilled(aPos, max, IM_COL32(0, 0, 0, (int)(150 * aStyle.Alpha)), rounding);
 		OutlinedText(aDl, fontSize, ImVec2(aPos.x + (aSize - size.x) * 0.5f, aPos.y + (aSize - size.y) * 0.5f),
 					 IM_COL32(255, 255, 255, (int)(235 * aStyle.Alpha)), text, aStyle.Alpha);
@@ -1815,8 +1996,8 @@ static void RenderOverlay()
 			if (style.SwapTo)
 			{
 				std::string label    = rot->SetName(swapTo);
-				ImFont*     font     = ImGui::GetFont();
 				float       fontSize = std::max(11.0f, col.Icon * (col.Kind == 0 ? 0.24f : 0.28f));
+				ImFont*     font     = TextFont(fontSize);
 				ImVec2      size     = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str());
 				float       room     = col.Width + gap * 0.8f;
 				if (size.x > room) { fontSize *= room / size.x; size = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str()); }
@@ -1829,7 +2010,7 @@ static void RenderOverlay()
 				// "2 + Effulgent Stance + F1 + F2": the instants follow their skill in the same row, joined by a plus
 				float   tile     = (col.Kind == 0 || (col.Kind < 0 && !owed.empty())) ? small : small * 0.86f;
 				float   plusSize = std::max(12.0f, tile * 0.42f);
-				ImFont* font     = ImGui::GetFont();
+				ImFont* font     = TextFont(plusSize);
 				ImVec2  plusDim  = font->CalcTextSizeA(plusSize, FLT_MAX, 0.0f, "+");
 				float   wx       = x + col.Width;
 				for (size_t w = 0; w < col.Step->With.size(); w++)
@@ -2511,10 +2692,378 @@ static bool RenderSuggestionsLocked()
 	return any;
 }
 
+///----------------------------------------------------------------------------------------------------
+/// After a fight: what the ArcDPS log file says the player really cast
+///----------------------------------------------------------------------------------------------------
+// The live feed has had no cast starts and no weapon swaps since September 2026; the log file ArcDPS writes when
+// a fight ends still has both. It is read on a worker thread, a few seconds after the fight, and used to learn
+// skill IDs the rotation lacked, to correct recharges that were estimated too long, and to say how much of the
+// fight the overlay followed. Only that one file is read; nothing is sent anywhere.
+struct LogJob
+{
+	bool        Active = false;
+	uint64_t    FightStart = 0, FightEnd = 0, Due = 0;
+	int         Tries = 0, Steps = 0;
+	std::string RotFile;
+};
+static LogJob                   LogPending;      // guarded by Mutex
+static std::vector<std::string> LogReviewLines;  // guarded by Mutex; shown in the diagnostics
+static std::thread              LogThread;
+static std::atomic<bool>        LogBusy{ false };
+
+// The newest .zevtc / .evtc under the ArcDPS log folder written since the fight ended.
+static bool FindFightLog(uint64_t aSinceFightEndMs, fs::path& aOut)
+{
+	wchar_t documents[MAX_PATH]{};
+	if (!SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, documents))) { return false; }
+	fs::path root = fs::path(documents) / "Guild Wars 2" / "addons" / "arcdps" / "arcdps.cbtlogs";
+	std::error_code ec;
+	if (!fs::is_directory(root, ec)) { return false; }
+
+	auto   clockNow = fs::file_time_type::clock::now();
+	auto   maxAge   = std::chrono::milliseconds(aSinceFightEndMs + 3000);
+	bool   found    = false;
+	fs::file_time_type best{};
+	int    seen = 0;
+	for (auto it = fs::recursive_directory_iterator(root, fs::directory_options::skip_permission_denied, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+	{
+		if (++seen > 200000) { break; }
+		const fs::path& path = it->path();
+		std::string ext = path.extension().string();
+		if (ext != ".zevtc" && ext != ".evtc") { continue; }
+		std::error_code tec;
+		fs::file_time_type written = it->last_write_time(tec);
+		if (tec || clockNow - written > maxAge) { continue; }
+		if (!found || written > best) { best = written; aOut = path; found = true; }
+	}
+	return found;
+}
+
+static void ReviewLogWorker(LogJob aJob)
+{
+	std::vector<std::string> lines;
+	fs::path file;
+	bool     found = false;
+	try { found = FindFightLog(Now() - aJob.FightEnd, file); } catch (...) { found = false; }
+
+	rc::LogSummary log;
+	std::string    err;
+	bool           parsed = false;
+	if (found)
+	{
+		try
+		{
+			std::error_code ec;
+			uintmax_t size = fs::file_size(file, ec);
+			if (ec || size > 96u * 1024u * 1024u) { err = "file too large"; }
+			else
+			{
+				std::ifstream in(file, std::ios::binary);
+				std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+				parsed = rc::ReadCombatLog(bytes, log, err);
+			}
+		}
+		catch (const std::exception& e) { err = e.what(); parsed = false; }
+	}
+
+	std::lock_guard<std::mutex> lock(Mutex);
+	LogBusy = false;
+	if (!found)
+	{
+		// ArcDPS writes the file a little after the fight; look again twice before giving up
+		if (aJob.Tries < 2) { LogPending = aJob; LogPending.Tries++; LogPending.Due = Now() + 9000; LogPending.Active = true; }
+		else { LogReviewLines = { "combat log: no file written for the last fight (ArcDPS only logs bosses and golems unless set to log everything)" }; }
+		return;
+	}
+	std::string shown = file.filename().string();
+	if (!parsed) { LogReviewLines = { "combat log " + shown + ": could not be read (" + err + ")" }; return; }
+
+	if (ActiveRotation < 0 || (size_t)ActiveRotation >= Rotations.size() || Rotations[ActiveRotation].File != aJob.RotFile) { return; }
+	rc::Rotation& rot = Rotations[ActiveRotation];
+
+	// The log's clock is the one this addon's own times are the low 32 bits of. Keep the casts of this fight.
+	uint32_t from = (uint32_t)aJob.FightStart - 3000u;
+	uint32_t span = (uint32_t)(aJob.FightEnd - aJob.FightStart) + 6000u;
+	std::vector<rc::LogCast> casts;
+	for (const rc::LogCast& cast : log.Casts) { if ((uint32_t)cast.Time - from <= span) { casts.push_back(cast); } }
+	size_t swaps = 0;
+	for (uint64_t swap : log.Swaps) { if ((uint32_t)swap - from <= span) { swaps++; } }
+	bool whole = casts.empty() && !log.Casts.empty();
+	if (whole) { casts = log.Casts; swaps = log.Swaps.size(); } // clocks did not line up: use the whole file
+
+	struct PerSkill { int Casts = 0; uint64_t Last = 0; float Shortest = 0.0f; std::vector<int32_t> Durations; };
+	std::map<int, PerSkill>    per;
+	std::map<std::string, int> strangers;
+	int ours = 0, learnedIds = 0;
+	for (const rc::LogCast& cast : casts)
+	{
+		const std::vector<int>* skills = Engine.SkillsForId(cast.Skill);
+		if (!skills)
+		{
+			// a skill of this rotation under an ID the rotation did not have: the log names it
+			auto named = log.SkillNames.find(cast.Skill);
+			if (named == log.SkillNames.end() || named->second.empty()) { continue; }
+			bool matched = false;
+			for (size_t i = 0; i < rot.Skills.size(); i++)
+			{
+				if (_stricmp(rot.Skills[i].Name.c_str(), named->second.c_str()) != 0) { continue; }
+				rot.Skills[i].Ids.push_back(cast.Skill);
+				Engine.AddId((int)i, cast.Skill);
+				Settings.LearnedIds[rot.File][rot.Skills[i].Key].push_back(cast.Skill);
+				matched = true;
+				learnedIds++;
+			}
+			if (matched) { MarkDirty(); skills = Engine.SkillsForId(cast.Skill); }
+			else { strangers[named->second]++; }
+			if (!skills) { continue; }
+		}
+		ours++;
+		for (int skill : *skills)
+		{
+			PerSkill& entry = per[skill];
+			if (entry.Last && cast.Time > entry.Last)
+			{
+				float gap = (float)(cast.Time - entry.Last) / 1000.0f;
+				if (entry.Shortest <= 0.0f || gap < entry.Shortest) { entry.Shortest = gap; }
+			}
+			entry.Last = cast.Time;
+			entry.Casts++;
+			if (cast.Duration > 0) { entry.Durations.push_back(cast.Duration); }
+		}
+	}
+
+	char line[256];
+	snprintf(line, sizeof(line), "combat log %s (arcdps %s)%s: %zu casts by you, %d of this rotation's skills, %zu weapon swaps; the overlay followed %d steps",
+			 shown.c_str(), log.Build.c_str(), whole ? ", whole file" : "", casts.size(), ours, swaps, aJob.Steps);
+	lines.push_back(line);
+
+	int corrected = 0;
+	for (auto& entry : per)
+	{
+		if ((size_t)entry.first >= rot.Skills.size()) { continue; }
+		const rc::Skill& skill = rot.Skills[entry.first];
+		float using_ = Engine.EffectiveCooldown(entry.first);
+		float cast   = 0.0f;
+		if (!entry.second.Durations.empty())
+		{
+			std::sort(entry.second.Durations.begin(), entry.second.Durations.end());
+			cast = (float)entry.second.Durations[entry.second.Durations.size() / 2] / 1000.0f;
+		}
+		// Reused sooner than the addon thought possible: the estimate was too long. Only for skills with a plain
+		// recharge of their own, and only within what alacrity could explain.
+		bool plain = skill.Cooldown > 0.0f && skill.CdFrom < 0 && !skill.CdFixed && skill.Charges <= 1 && !skill.ResetOnKill;
+		float shortest = entry.second.Shortest;
+		bool  fixedNow = false;
+		if (plain && shortest > 0.0f && shortest + 0.2f < using_ && shortest >= skill.Cooldown * 0.75f && Engine.CooldownScale > 0.1f)
+		{
+			Engine.SetLearnedCooldown(entry.first, std::min(skill.Cooldown, shortest / Engine.CooldownScale));
+			corrected++;
+			fixedNow = true;
+		}
+		snprintf(line, sizeof(line), "  %-10s %-24s %2d casts, shortest reuse %s, addon used %.1fs%s, cast %.2fs (file %.2fs)", skill.Key.c_str(), skill.Name.c_str(),
+				 entry.second.Casts, shortest > 0.0f ? (std::to_string(shortest).substr(0, 4) + "s").c_str() : "-", using_, fixedNow ? " -> corrected" : "", cast, skill.Cast);
+		lines.push_back(line);
+	}
+	if (learnedIds) { lines.push_back("  learned " + std::to_string(learnedIds) + " skill ID(s) from the log"); }
+	if (!strangers.empty())
+	{
+		std::vector<std::pair<std::string, int>> sorted(strangers.begin(), strangers.end());
+		std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+		std::string list;
+		for (size_t i = 0; i < sorted.size() && i < 6; i++) { list += (i ? ", " : "") + sorted[i].first + " x" + std::to_string(sorted[i].second); }
+		lines.push_back("  cast but not part of this rotation: " + list);
+	}
+	if (corrected) { SaveLearnedCooldownsLocked(); }
+	LogReviewLines = lines;
+
+	if (!ReportLines.empty())
+	{
+		snprintf(line, sizeof(line), "Combat log: %d rotation casts, %zu swaps (overlay followed %d)", ours, swaps, aJob.Steps);
+		ReportLines.push_back(line);
+		if (learnedIds || corrected)
+		{
+			snprintf(line, sizeof(line), "  Learned from it: %d skill ID(s), %d recharge(s)", learnedIds, corrected);
+			ReportLines.push_back(line);
+		}
+	}
+}
+
+// Called every frame from the render thread.
+static void PumpLogReview(uint64_t aNow)
+{
+	LogJob job;
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		if (!LogPending.Active || aNow < LogPending.Due || LogBusy) { return; }
+		job = LogPending;
+		LogPending.Active = false;
+		LogBusy = true;
+	}
+	if (LogThread.joinable()) { LogThread.join(); } // the previous run has finished (LogBusy was false)
+	try { LogThread = std::thread(ReviewLogWorker, job); }
+	catch (...) { LogBusy = false; }
+}
+
+///----------------------------------------------------------------------------------------------------
+/// Nexus bar icon and its right-click menu
+///----------------------------------------------------------------------------------------------------
+#define QA_ID      "QA_ROTACOACH"
+#define QA_MENU_ID "QACTX_ROTACOACH"
+#define QA_ICON    "ICON_ROTACOACH"
+#define QA_ICON_HV "ICON_ROTACOACH_HOVER"
+static std::vector<uint8_t> QaIconData[2];
+static bool                 QaAdded = false;
+
+// The icon is drawn here rather than shipped as a file: one large tile, an arrow, two small tiles, as an
+// uncompressed 32-bit TGA that Nexus decodes.
+static std::vector<uint8_t> MakeQaIcon(bool aHover)
+{
+	const int size = 64;
+	std::vector<uint8_t> tga(18 + size * size * 4, 0);
+	tga[2] = 2; tga[12] = (uint8_t)size; tga[14] = (uint8_t)size; tga[16] = 32; tga[17] = 0x28; // top-left origin, 8 alpha bits
+	auto put = [&](int aX, int aY, uint8_t aR, uint8_t aG, uint8_t aB, uint8_t aA)
+	{
+		if (aX < 0 || aY < 0 || aX >= size || aY >= size) { return; }
+		uint8_t* px = &tga[18 + (aY * size + aX) * 4];
+		px[0] = aB; px[1] = aG; px[2] = aR; px[3] = aA;
+	};
+	auto tile = [&](int aX, int aY, int aW, uint8_t aR, uint8_t aG, uint8_t aB)
+	{
+		for (int y = 0; y < aW; y++)
+		{
+			for (int x = 0; x < aW; x++)
+			{
+				bool edge = x < 3 || y < 3 || x >= aW - 3 || y >= aW - 3;
+				if (edge) { put(aX + x, aY + y, aR, aG, aB, 255); }
+				else      { put(aX + x, aY + y, 22, 24, 30, 235); }
+			}
+		}
+	};
+	uint8_t lift = aHover ? 40 : 0;
+	tile(4, 16, 32, 255, (uint8_t)(196 + lift / 2), (uint8_t)(70 + lift));
+	for (int i = 0; i < 7; i++) // the arrow
+	{
+		for (int t = 0; t < 3; t++)
+		{
+			put(40 + i + t, 25 + i, 255, 255, 255, 255);
+			put(40 + i + t, 39 - i, 255, 255, 255, 255);
+		}
+	}
+	tile(50, 18, 12, (uint8_t)(150 + lift), (uint8_t)(190 + lift), 255);
+	tile(50, 34, 12, (uint8_t)(150 + lift), (uint8_t)(190 + lift), 255);
+	return tga;
+}
+
+static void RenderQuickMenu()
+{
+	if (ImGui::Checkbox("Show the overlay", &Settings.Enabled)) { MarkDirty(); }
+	if (ImGui::Checkbox("Lock its position", &Settings.Locked)) { MarkDirty(); }
+	if (ImGui::Checkbox("Dynamic mode", &Settings.DynamicMode)) { MarkDirty(); ReselectRotation = true; }
+	ImGui::Separator();
+	if (ImGui::Selectable("Restart the rotation"))
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		Engine.SmartRestart(Now(), true);
+	}
+	if (ImGui::Selectable("Full rotation")) { ShowSequence = true; }
+	if (ImGui::Selectable("Last fight report"))
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		ReportOpen = true;
+		ReportAutoOpened = false;
+	}
+	if (ImGui::Selectable("Event log")) { ShowLogWindow = true; }
+}
+
+static void ApplyQuickAccess()
+{
+	if (!APIDefs) { return; }
+	if (Settings.QuickAccess && !QaAdded)
+	{
+		if (QaIconData[0].empty())
+		{
+			QaIconData[0] = MakeQaIcon(false);
+			QaIconData[1] = MakeQaIcon(true);
+			APIDefs->Textures_GetOrCreateFromMemory(QA_ICON, QaIconData[0].data(), QaIconData[0].size());
+			APIDefs->Textures_GetOrCreateFromMemory(QA_ICON_HV, QaIconData[1].data(), QaIconData[1].size());
+		}
+		APIDefs->QuickAccess_Add(QA_ID, QA_ICON, QA_ICON_HV, KB_TOGGLE, "Rotation Coach (right-click for more)");
+		APIDefs->QuickAccess_AddContextMenu(QA_MENU_ID, QA_ID, RenderQuickMenu);
+		QaAdded = true;
+	}
+	else if (!Settings.QuickAccess && QaAdded)
+	{
+		APIDefs->QuickAccess_RemoveContextMenu(QA_MENU_ID);
+		APIDefs->QuickAccess_Remove(QA_ID);
+		QaAdded = false;
+	}
+}
+
+///----------------------------------------------------------------------------------------------------
+/// The game's key bind files change (a new export, a profile switcher): pick the change up while playing
+///----------------------------------------------------------------------------------------------------
+static uint64_t BindFilesStamp()
+{
+	uint64_t stamp = 0;
+	std::error_code ec;
+	auto add = [&](const fs::path& aPath)
+	{
+		std::error_code tec;
+		auto written = fs::last_write_time(aPath, tec);
+		if (!tec) { stamp ^= (uint64_t)written.time_since_epoch().count() + 0x9e3779b97f4a7c15ull + (stamp << 6) + (stamp >> 2); }
+	};
+	wchar_t documents[MAX_PATH]{};
+	if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PERSONAL, nullptr, SHGFP_TYPE_CURRENT, documents)))
+	{
+		int seen = 0;
+		for (const auto& entry : fs::directory_iterator(fs::path(documents) / "Guild Wars 2" / "InputBinds", ec))
+		{
+			if (++seen > 300) { break; }
+			if (entry.path().extension() == ".xml") { add(entry.path()); }
+		}
+	}
+	if (APIDefs)
+	{
+		const char* nexusDir = APIDefs->Paths_GetAddonDirectory("Nexus");
+		if (nexusDir) { add(fs::path(nexusDir) / "GameBinds.xml"); }
+	}
+	return stamp;
+}
+static uint64_t BindStamp = 0, BindCheckedAt = 0;
+static const rc::Rotation* IconsLoadedFor = nullptr;
+
 static void AddonRender()
 {
 	uint64_t now = Now();
 	if (SettingsDirty && now - SettingsDirtyAt > 1500) { SaveSettings(); }
+
+	// typing in a text field of Nexus or an addon must not be read as skill presses
+	TypingInOverlay = ImGui::GetIO().WantTextInput;
+
+	// out of combat, every ten seconds: have the bind files changed?
+	if (Settings.AutoKeys && !InCombat && now - BindCheckedAt > 10000)
+	{
+		BindCheckedAt = now;
+		uint64_t stamp = 0;
+		try { stamp = BindFilesStamp(); } catch (...) { stamp = BindStamp; }
+		if (BindStamp && stamp != BindStamp && ImportGameKeys())
+		{
+			MarkDirty();
+			std::lock_guard<std::mutex> lock(Mutex);
+			PendingAlert = "Rotation Coach: skill keys re-read from the game's bind file.";
+		}
+		BindStamp = stamp;
+	}
+
+	// once after an update: what changed
+	if (Settings.LastVersion != kVersionText)
+	{
+		Settings.LastVersion = kVersionText;
+		MarkDirty();
+		std::lock_guard<std::mutex> lock(Mutex);
+		PendingAlert = std::string("Rotation Coach ") + kVersionText + ": " + kWhatsNew;
+	}
+	PumpLogReview(now);
 
 	uint32_t prof = MumbleId ? (uint32_t)MumbleId->Profession : 0;
 	uint32_t spec = MumbleId ? MumbleId->Specialization : 0;
@@ -2551,9 +3100,24 @@ static void AddonRender()
 		UpdateCuesLocked(now);
 
 		// fight over: write the report, then line up the best first step for the next one
+		// While downed, and during a cutscene in the middle of an encounter, the fight is not over: the game drops
+		// the in-combat flag in both, and the rotation must not start again from the top because of it.
+		bool cutscene = RtData && RtData->GameBuild && RtData->GameState == RTAPI::EGameState::Cinematic;
+		bool downNow  = SelfDown && now - SelfDownAt < 45000; // not for someone lying dead for minutes
+		if ((downNow || cutscene) && Engine.Started()) { LastCombatMs = now; }
 		if (!InCombat && now - LastCombatMs > (uint64_t)(Settings.ResetDelay * 1000.0f))
 		{
-			if (Engine.Stats().Steps > 0) { BuildReportLocked(Engine.TakeStats()); SaveLearnedCooldownsLocked(); }
+			if (Engine.Stats().Steps > 0)
+			{
+				rc::FightStats stats = Engine.TakeStats();
+				BuildReportLocked(stats);
+				SaveLearnedCooldownsLocked();
+				const rc::Rotation* fought = Engine.GetRotation();
+				if (Settings.ReadArcLogs && fought && stats.Steps >= 8 && stats.End > stats.Start)
+				{
+					LogPending = LogJob{ true, stats.Start, stats.End, now + 4000, 0, stats.Steps, fought->File };
+				}
+			}
 			// Fight over: back to the first step. Progress made since the fight ended (entering the Forge before the
 			// next pull) is kept, unless that was so long ago that the Forge has run out by itself.
 			bool sinceCombat = Engine.LastAdvanceMs() > LastCombatMs;
@@ -2584,6 +3148,14 @@ static void AddonRender()
 	const rc::Rotation* rot = Engine.GetRotation();
 	if (!rot) { return; }
 	if (Settings.OnlyMatchingSpec && Settings.RotationFile.empty() && (rot->Profession != prof || rot->Specialization != spec)) { return; }
+
+	// ask for every icon of the build as soon as it is picked, so none pops in mid-fight
+	if (IconsLoadedFor != rot)
+	{
+		IconsLoadedFor = rot;
+		std::lock_guard<std::mutex> lock(Mutex);
+		for (const rc::Skill& skill : rot->Skills) { GetIcon(skill.Icon); }
+	}
 
 	RenderOverlay();
 }
@@ -2820,6 +3392,12 @@ static void OptionsSmart(bool& aChanged)
 	aChanged |= ImGui::Checkbox("When my target dies, restart on the best step right away", &Settings.RestartOnKill);
 	HelpMarker("Starts on the weapon you are holding and leaves out skills that are still recharging,\ninstead of waiting to leave combat and starting from the top.");
 
+	aChanged |= ImGui::Checkbox("Check my casts against the ArcDPS log after each fight", &Settings.ReadArcLogs);
+	HelpMarker("ArcDPS no longer sends cast starts or weapon swaps while you fight, but the log file it writes afterwards has them.\n"
+			   "The addon reads that file to learn skill IDs it lacked and to correct recharges it estimated too long,\n"
+			   "and adds a line to the fight report. ArcDPS must be set to save logs; by default it does so for bosses and golems.\n"
+			   "The file is only read on this computer.");
+
 	if (ImGui::Checkbox("Skip skills that are still recharging", &Settings.SkipRecharging)) { aChanged = true; ReselectRotation = true; }
 	HelpMarker("If the next skill was used recently and is estimated to need more than 1.5s, the overlay moves on to the next one\ninstead of telling you to press it. Recharge is estimated from your own casts; the game does not report it.");
 	{
@@ -2898,6 +3476,8 @@ static void OptionsLook(bool& aChanged)
 	aChanged |= ImGui::Checkbox("Key labels on the icons", &Settings.ShowKeys);
 	aChanged |= ImGui::Checkbox("Skill name and tip under the icons", &Settings.ShowText);
 	aChanged |= ImGui::Checkbox("Show the step I just did (dimmed)", &Settings.ShowPrevious);
+	if (ImGui::Checkbox("Icon in the Nexus bar", &Settings.QuickAccess)) { aChanged = true; ApplyQuickAccess(); }
+	HelpMarker("Click it to show or hide the overlay. Right-click it for lock, dynamic mode, restart, the full rotation and the last report.");
 }
 
 // Caller must hold Mutex. Everything needed to see how tracking is doing, as plain text. No character or account names.
@@ -2947,6 +3527,24 @@ static std::string BuildDiagnosticsLocked()
 	snprintf(line, sizeof(line), "damage taken last 4s: %.0f, health estimate: %s, full health setting: %d\n", BurstTaken,
 			 (EstHealthAt && Settings.MaxHealth > 0) ? "yes" : "no", Settings.MaxHealth);
 	out << line;
+	// what ArcDPS sends, by feed and kind (see the evtc README for the numbers)
+	for (int feed = 0; feed < 2; feed++)
+	{
+		out << "arcdps " << (feed ? "area " : "local") << " feed: results";
+		bool any = false;
+		for (int r = 0; r < 32; r++) { uint32_t n = ArcResultCounts[feed][r]; if (n) { out << " r" << r << "=" << n; any = true; } }
+		if (!any) { out << " none"; }
+		out << "; records";
+		any = false;
+		for (int k = 1; k < 256; k++) { uint32_t n = ArcStateCounts[feed][k]; if (n) { out << " s" << k << "=" << n; any = true; } }
+		if (!any) { out << " none"; }
+		out << "; old-format buffs " << ArcBuffCounts[feed] << ", activations " << ArcActivationCounts[feed] << ", target messages " << ArcTargetMsgs[feed]
+			<< "; event age last " << ArcAgeMs[feed] << "ms, max " << ArcAgeMaxMs[feed] << "ms\n";
+	}
+	out << "break bars: " << Settings.BarSpecies.size() << " enemy kind(s) remembered, current target species " << ArcTargetSpecies << "\n";
+	out << "key file: " << (KeySource.empty() ? "none read" : fs::path(KeySource).filename().string()) << "\n";
+	for (const std::string& review : LogReviewLines) { out << review << "\n"; }
+	if (LogReviewLines.empty()) { out << "combat log: " << (Settings.ReadArcLogs ? "nothing read yet" : "reading is off") << "\n"; }
 	out << "settings: key_advance=" << Settings.KeyAdvance << " skip_recharging=" << Settings.SkipRecharging << " start_with_alacrity=" << Settings.AssumeAlacrity
 		<< " auto_slots=" << Settings.AutoSlots << " auto_keys=" << Settings.AutoKeys << "\n";
 
@@ -3141,6 +3739,7 @@ static void AddonLoad(AddonAPI_t* aApi)
 
 	APIDefs->GUI_Register(RT_Render, AddonRender);
 	APIDefs->GUI_Register(RT_OptionsRender, AddonOptions);
+	ApplyQuickAccess();
 
 	Log(LOGL_INFO, "Loaded with " + std::to_string(Rotations.size()) + " rotation(s).");
 }
@@ -3149,6 +3748,17 @@ static void AddonUnload()
 {
 	APIDefs->GUI_Deregister(AddonRender);
 	APIDefs->GUI_Deregister(AddonOptions);
+	if (QaAdded)
+	{
+		APIDefs->QuickAccess_RemoveContextMenu(QA_MENU_ID);
+		APIDefs->QuickAccess_Remove(QA_ID);
+		QaAdded = false;
+	}
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		LogPending.Active = false;
+	}
+	if (LogThread.joinable()) { LogThread.join(); } // a log being read finishes first; it is bounded in size
 
 	APIDefs->WndProc_Deregister(OnWndProc);
 

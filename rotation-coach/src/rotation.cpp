@@ -450,21 +450,28 @@ namespace rc
 				// (alacrity, traits). Shorter gaps are resets, longer ones mean the skill sat unused.
 				float base = BaseCooldown(skill);
 				bool  own  = Rot->Skills[skill].CdFrom < 0 && !Rot->Skills[skill].CdFixed; // its own casts say something about its recharge
+				// The event says when it happened; it may have arrived late. Never before the previous cast or the key
+				// press that caused it, which the rest of the engine has already acted on.
+				uint64_t when = aNowMs;
+				if (EventAgeMs > 30 && EventAgeMs <= 5000 && aNowMs > EventAgeMs)
+				{
+					when = std::max(aNowMs - EventAgeMs, std::max(LastCast[skill], LastKey[skill]));
+				}
 				if (own && base > 0.0f && LastCast[skill])
 				{
-					float gap     = (float)(aNowMs - LastCast[skill]) / 1000.0f;
+					float gap     = (float)(when - LastCast[skill]) / 1000.0f;
 					// Two casts this far apart prove the recharge is no longer than the gap. The gap only ever lowers the
 					// estimate: someone who waits for the overlay would otherwise teach it their own slowness.
 					float current = EffectiveCooldown(skill);
 					if (gap >= base * CooldownScale * (aConfirmed ? 0.5f : 0.6f) && gap < current) { LearnedCd[skill] = std::min(base, gap / CooldownScale); }
 				}
 				PrevCast[skill] = LastCast[skill];
-				LastCast[skill] = aNowMs;
+				LastCast[skill] = when;
 				Unseen[skill]   = 0;
 				PassedOver[skill] = 0;
 				if (Rot->Skills[skill].Charges > 1)
 				{
-					CastTimes[skill].push_back(aNowMs);
+					CastTimes[skill].push_back(when);
 					if (CastTimes[skill].size() > 8) { CastTimes[skill].erase(CastTimes[skill].begin()); }
 				}
 				for (int reset : Rot->Skills[skill].Resets) { LastCast[reset] = 0; CastTimes[reset].clear(); } // that skill is ready again
