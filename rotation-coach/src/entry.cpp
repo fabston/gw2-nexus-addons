@@ -275,7 +275,7 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "instants have a fixed strip, a bar shows when your next press counts, recharge sweeps like the game's, and a status check on the General tab.";
+static const char* const kWhatsNew    = "the fight report now names skills you cut off with F4 or weapon swap, and instants used before the pull are tracked.";
 static std::atomic<uint64_t> WrongKeyAt{ 0 };     // a weapon key that was not the one asked for (red edge on the tile)
 static std::map<int, uint64_t> TileSeen;          // skill -> when its tile first showed in the preview (fade-in)
 static std::map<int, std::pair<int, uint64_t>> ForeignHits; // other build -> hits with its weapon skills, and since when
@@ -1734,7 +1734,18 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 				Engine.OnSwapOutOfCombat(Now());
 				continue;
 			}
-			if (strcmp(kSlots[i], "f4") != 0 || !Settings.KeyAdvance) { continue; }
+			if (strcmp(kSlots[i], "f4") != 0 || !Settings.KeyAdvance)
+			{
+				// A stance, signet or virtue used before the pull is recharging when the fight starts, and the hit
+				// it reports is only believed with its key press. So the press is noted, without moving the rotation.
+				bool weapon = kSlots[i][0] == 'w';
+				if (!weapon && Settings.KeyAdvance)
+				{
+					std::lock_guard<std::mutex> lock(Mutex);
+					Engine.NoteOwnKey(kSlots[i], Now());
+				}
+				continue;
+			}
 			std::lock_guard<std::mutex> lock(Mutex);
 			if (!Engine.IsDynamic()) { continue; }
 			rc::Match pre = Engine.OnKey(kSlots[i], Now());
@@ -2667,6 +2678,11 @@ static void BuildReportLocked(const rc::FightStats& aStats)
 	ReportLines.push_back(line);
 
 	if (aStats.SkippedRequired) { ReportLines.push_back("Skipped most: " + top(aStats.SkippedBySkill)); }
+	if (!aStats.Cancelled.empty())
+	{
+		ReportLines.push_back("Cut off before it fired: " + top(aStats.Cancelled));
+		ReportLines.push_back("  You pressed F4 or weapon swap right after its key. Wait for it to go off first.");
+	}
 
 	int instants = aStats.InstantsDone + aStats.InstantsMissed;
 	if (instants)

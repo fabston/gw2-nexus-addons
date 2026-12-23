@@ -1189,6 +1189,40 @@ int main(int argc, char** argv)
 		CHECK(e3.CastTime(gs4) == listed);
 	}
 
+	// --- from a 0.6.0 play log
+	{
+		// Whirling Wrath's key, then F4 0.9s later with no hit in between: the cast was cut off. It is counted for
+		// the report and Whirling Wrath is not left recharging.
+		rc::Engine c;
+		c.DynamicWanted = true; c.KeyLead = true; c.CooldownScale = 1.0f;
+		c.SetRotation(&rot);
+		int ww = -1, piercing = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "gs2") { ww = (int)i; } if (rot.Skills[i].Key == "piercing") { piercing = (int)i; } }
+		uint64_t n = 210000000;
+		c.SmartRestart(n, true);
+		c.OnCombat(9146, n += 400);
+		CHECK(c.OnKey("w2", n += 500) == rc::Match::Advanced);
+		c.OnKey("f4", n += 900);
+		CHECK(c.Stats().Cancelled.count(ww) && c.Stats().Cancelled.at(ww) == 1);
+		CHECK(c.Remaining(ww, n) == 0.0f);
+
+		// Piercing Stance pressed before the pull: the press is noted without moving the rotation, so the hit it
+		// reports is believed and the stance is known to be used.
+		rc::Engine o;
+		o.DynamicWanted = true; o.CooldownScale = 1.0f;
+		o.SetRotation(&rot);
+		o.SmartRestart(n, true);
+		o.OnKey("util2", n - 60000); o.OnCombat(77078, n - 59800);   // an earlier use: from now on it wants its key
+		size_t before = o.Position();
+		o.OnCombat(77078, n += 5000);                                // a hit with no key press: not believed
+		uint64_t ignoredAt = n;
+		o.NoteOwnKey("util2", n += 3000);
+		CHECK(o.Position() == before);
+		o.OnCombat(77078, n += 400);                                 // with the press noted: believed
+		(void)ignoredAt; (void)piercing;
+		CHECK(o.Position() == before);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

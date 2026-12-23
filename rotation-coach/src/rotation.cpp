@@ -1417,21 +1417,9 @@ namespace rc
 		return TickInstant(skills, false, aNowMs);
 	}
 
-	Match Engine::OnKey(const std::string& aSlot, uint64_t aNowMs)
+	void Engine::NoteOwnKey(const std::string& aSlot, uint64_t aNowMs)
 	{
-		if (!Rot || aSlot.empty()) { return Match::None; }
-
-		// The expected weapon skill looked ready and its key was pressed. If no hit follows, it was not ready after
-		// all, and the estimate gets longer (see ExpirePresses). This is what keeps optimistic estimates honest.
-		{
-			int expected = ExpectedSkillForSlot(aSlot);
-			if (expected >= 0 && Rot->Skills[expected].DetectMode == Detect::Combat && BaseCooldown(expected) > 0.0f &&
-				LastCast[expected] && Remaining(expected, aNowMs) <= 0.3f && !PendingPress[expected])
-			{
-				PendingPress[expected] = aNowMs;
-			}
-		}
-
+		if (!Rot || aSlot.empty()) { return; }
 		// A skill with a key of its own (virtues, utilities, the elite) starts recharging when that key is pressed,
 		// whether or not the rotation is asking for it right now. Pressing it while it recharges does nothing in
 		// game, so that must not restart the estimate.
@@ -1450,6 +1438,24 @@ namespace rc
 				else if (looksReady)      { NoteCast({ only }, aNowMs); }
 			}
 		}
+	}
+
+	Match Engine::OnKey(const std::string& aSlot, uint64_t aNowMs)
+	{
+		if (!Rot || aSlot.empty()) { return Match::None; }
+
+		// The expected weapon skill looked ready and its key was pressed. If no hit follows, it was not ready after
+		// all, and the estimate gets longer (see ExpirePresses). This is what keeps optimistic estimates honest.
+		{
+			int expected = ExpectedSkillForSlot(aSlot);
+			if (expected >= 0 && Rot->Skills[expected].DetectMode == Detect::Combat && BaseCooldown(expected) > 0.0f &&
+				LastCast[expected] && Remaining(expected, aNowMs) <= 0.3f && !PendingPress[expected])
+			{
+				PendingPress[expected] = aNowMs;
+			}
+		}
+
+		NoteOwnKey(aSlot, aNowMs);
 
 		// The key of a weapon swap or of entering / leaving a kit: a counted press that is still waiting for its hit
 		// will not get one on the other side. Take those back first (it replans, so before any step is looked at).
@@ -1457,7 +1463,13 @@ namespace rc
 		{
 			bool moves = false;
 			for (const Skill& skill : Rot->Skills) { moves |= skill.Slot == aSlot && !skill.To.empty() && skill.DetectMode != Detect::Combat; }
-			for (size_t s = 0; moves && s < LeadAt.size(); s++) { if (LeadAt[s]) { FailLead(s, aNowMs, false); } }
+			for (size_t s = 0; moves && s < LeadAt.size(); s++)
+			{
+				if (!LeadAt[s]) { continue; }
+				// pressed a moment ago and now cut off: worth telling the player, it is a lost cast
+				if (aNowMs >= LeadAt[s] && aNowMs - LeadAt[s] < 1500) { St.Cancelled[(int)s]++; }
+				FailLead(s, aNowMs, false);
+			}
 		}
 
 		// Enter/Exit Forge and weapon swap produce no game event at all, so their key is the only sign of them.

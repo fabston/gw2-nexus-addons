@@ -146,6 +146,7 @@ namespace rc
 		uint64_t           LongestGapMs = 0;     // longest wait between two steps
 		int                LongestGapSkill = -1; // ... and the skill that was waited on
 		int                Streak = 0, BestStreak = 0;
+		std::map<int, int> Cancelled;            // skill -> times its key was pressed and a swap / kit key cut it off before it fired
 	};
 
 	struct Mistake
@@ -237,6 +238,7 @@ namespace rc
 		bool CancelCast(uint32_t aSkillId, uint64_t aNowMs);
 		// The player pressed the key bound to this slot (e.g. "w2", "f4", "swap").
 		Match OnKey(const std::string& aSlot, uint64_t aNowMs);
+		void  NoteOwnKey(const std::string& aSlot, uint64_t aNowMs); // only the recharge bookkeeping of a key press, no rotation step (out of combat)
 
 		void Skip(uint64_t aNowMs);
 		void Back(uint64_t aNowMs);
