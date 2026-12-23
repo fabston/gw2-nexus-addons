@@ -317,6 +317,8 @@ namespace rc
 		LastKey.assign(count, 0);
 		EventConfirmed.assign(count, false);
 		PendingPress.assign(count, 0);
+		LeadAt.assign(count, 0);
+		LeadPrev.assign(count, 0);
 		KeyMisses.assign(count, 0);
 		for (size_t i = 0; i < count; i++)
 		{
@@ -819,6 +821,26 @@ namespace rc
 	// A press of an event-confirmed skill that the game never reported did not fire.
 	void Engine::ExpirePresses(uint64_t aNowMs)
 	{
+		// A key press moved the queue on, and no hit followed: the skill did not go off (still recharging, out of
+		// range, interrupted). Put it back, and where the estimate said "ready", make the estimate longer.
+		for (size_t s = 0; s < LeadAt.size(); s++)
+		{
+			if (!LeadAt[s] || aNowMs < LeadAt[s] || aNowMs - LeadAt[s] < 3500) { continue; }
+			uint64_t pressed = LeadAt[s];
+			LeadAt[s] = 0;
+			if (LastCast[s] != pressed) { continue; } // cast again since, by other means
+			LastCast[s] = LeadPrev[s];
+			LastSeen[s] = LeadPrev[s];
+			if (!CastTimes[s].empty() && CastTimes[s].back() == pressed) { CastTimes[s].pop_back(); }
+			float base = Rot->Skills[s].Cooldown;
+			if (base > 0.0f && LeadPrev[s] && pressed > LeadPrev[s])
+			{
+				float elapsed = (float)(pressed - LeadPrev[s]) / 1000.0f;
+				if (elapsed < base) { LearnedCd[s] = std::min(base, std::max(EffectiveCooldown((int)s) * 1.1f, elapsed + 1.0f) / CooldownScale); }
+			}
+			if (LastAdvance == pressed) { D = LeadCtx; } // nothing else has happened since: back to the stance state before it
+			if (IsDynamic()) { Replan(aNowMs); }
+		}
 		for (size_t s = 0; s < PendingPress.size(); s++)
 		{
 			if (!PendingPress[s] || aNowMs - PendingPress[s] < 2500) { continue; }
@@ -1103,6 +1125,21 @@ namespace rc
 		auto it = IdToSkills.find(aSkillId);
 		if (it == IdToSkills.end()) { return Match::None; }
 
+		// Its key already moved the queue on (see KeyLead). This is that cast landing: it confirms the press.
+		{
+			bool led = false;
+			for (int skill : it->second)
+			{
+				if (!LeadAt[skill] || aNowMs < LeadAt[skill] || aNowMs - LeadAt[skill] >= 3500) { continue; }
+				LeadAt[skill]       = 0;
+				LastSeen[skill]     = aNowMs;
+				LastAccept[skill]   = aNowMs;
+				PendingPress[skill] = 0;
+				led = true;
+			}
+			if (led) { return Match::Duplicate; }
+		}
+
 		// With cast starts reported separately, a hit shortly after the start belongs to that cast. Where no start
 		// was seen for this skill, the hit is all there is and is treated as before.
 		if (aHitOnly)
@@ -1326,6 +1363,34 @@ namespace rc
 					if (stance->second.Priority[k].Skill == (int)i && !stance->second.Priority[k].To.empty()) { done.To = stance->second.Priority[k].To; break; }
 				}
 				AdvanceTo(Pos + 1, aNowMs, false);
+				AfterAdvance(done, aNowMs);
+				return Match::Advanced;
+			}
+		}
+
+		// Dynamic mode: the key of the weapon skill being asked for. Its hit can land well over a second later
+		// (Luminous Staff), and until then the overlay would keep asking for a skill already pressed. The stance says
+		// which skill this key is, so the queue moves on now; the hit confirms it, or ExpirePresses takes it back.
+		if (IsDynamic() && KeyLead)
+		{
+			const Step* head   = StepAt(Pos);
+			auto        stance = Rot->Dyn.find(D.State);
+			bool        mashed = LeadSlot == aSlot && aNowMs >= LeadSlotAt && aNowMs - LeadSlotAt < 350;
+			if (head && !mashed && stance != Rot->Dyn.end() && stance->second.Filler != head->Skill &&
+				Rot->Skills[head->Skill].Slot == aSlot && Rot->Skills[head->Skill].DetectMode == Detect::Combat &&
+				!LeadAt[head->Skill] && Remaining(head->Skill, aNowMs) <= 0.3f)
+			{
+				int skill = head->Skill;
+				LeadPrev[skill]   = LastCast[skill];
+				LeadCtx           = D;
+				LeadSlot          = aSlot;
+				LeadSlotAt        = aNowMs;
+				LastAccept[skill] = aNowMs;
+				NoteCast({ skill }, aNowMs);
+				LeadAt[skill]     = aNowMs;
+				Step done = *head;
+				RecordAdvance(Pos, Pos, aNowMs);
+				AdvanceTo(Pos + 1, aNowMs);
 				AfterAdvance(done, aNowMs);
 				return Match::Advanced;
 			}

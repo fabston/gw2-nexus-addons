@@ -940,6 +940,7 @@ static void SelectRotationLocked(uint32_t aProf, uint32_t aSpec)
 		PendingKeySkill = -1;
 	}
 	Engine.Lookahead     = Settings.Lookahead;
+	Engine.KeyLead       = Settings.KeyAdvance;
 	Engine.KeepAhead     = std::max(4, Settings.Upcoming + 1); // every tile on screen keeps its place in the queue
 	Engine.CooldownScale = Settings.AssumeAlacrity ? 0.8f : 1.0f; // until boons are seen; then UpdateBoonsLocked decides
 	Engine.SkipRecharging = Settings.SkipRecharging;

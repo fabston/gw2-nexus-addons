@@ -255,6 +255,7 @@ namespace rc
 		bool  PrefightOpener = false; // start in the rotation's pre-fight stance (enter the Forge before the pull)
 		bool  SkipRecharging = true; // also move past required steps whose skill is estimated to be recharging
 		bool  DynamicWanted  = false; // use the rotation's priorities when it has them (the addon turns this on)
+		bool  KeyLead        = false; // dynamic mode: pressing the key of the skill being asked for moves the queue on at once; the hit confirms it
 		int   KeepAhead      = 0;     // dynamic mode: how many predicted steps (the current one included) stay as shown while they can still be done
 
 		// Dynamic mode is on: the steps come from the priorities and what is ready, not from the fixed list.
@@ -299,6 +300,11 @@ namespace rc
 		std::vector<uint64_t>                          LastKey;        // when
 		std::vector<bool>                              EventConfirmed; // the game reports it after a press
 		std::vector<uint64_t>                          PendingPress;   // a press still waiting for that report
+		std::vector<uint64_t>                          LeadAt;         // KeyLead: when a weapon skill's key moved the queue on, until its hit confirms it
+		std::vector<uint64_t>                          LeadPrev;       // ... and when it was last cast before that
+		DynCtx                                         LeadCtx;        // ... and the stance state before the latest such press
+		std::string                                    LeadSlot;       // the latest such press, to ignore a key held down or mashed
+		uint64_t                                       LeadSlotAt = 0;
 		std::vector<int>                               KeyMisses;      // presses in a row that got no report
 		std::vector<int>                               Unseen;       // per skill: times asked for and not done since last cast
 		std::vector<int>                               PassedOver;   // per skill: times it was the suggestion and something else was cast

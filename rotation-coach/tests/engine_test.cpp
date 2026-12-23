@@ -913,6 +913,50 @@ int main(int argc, char** argv)
 		CHECK(reshuffles(4, 2.5f) == 0);
 	}
 
+	// --- the key of the skill being asked for moves the queue on at once
+	{
+		rc::Engine k;
+		k.DynamicWanted = true; k.KeyLead = true; k.KeepAhead = 4;
+		k.SetRotation(&rot);
+		uint64_t n = 130000000;
+		k.SmartRestart(n, true);
+		k.OnCombat(9146, n += 500);                                  // Symbol of Resolution
+		k.OnKey("f4", n += 3000);
+		CHECK(k.DynamicState() == "forge");
+		CHECK(Current(k).Key == "forge3");
+		CHECK(k.OnKey("w3", n += 400) == rc::Match::Advanced);       // 3 pressed: on to 4 now, not when the staff lands
+		CHECK(Current(k).Key == "forge4a");
+		k.OnKey("w3", n += 100);                                     // pressing it again changes nothing
+		CHECK(Current(k).Key == "forge4a");
+		CHECK(k.OnCombat(76708, n += 1400) == rc::Match::Duplicate); // the staff lands: confirms, does not move on again
+		CHECK(Current(k).Key == "forge4a");
+		k.OnCombat(76708, n += 1000);                                // and its later ticks change nothing
+		CHECK(Current(k).Key == "forge4a");
+		CHECK(k.OnKey("w4", n += 100) == rc::Match::Advanced);
+		CHECK(Current(k).Key == "forge4b");
+		k.OnKey("w4", n += 200);                                     // the same key again right away: held or mashed, not the flip
+		CHECK(Current(k).Key == "forge4b");
+		k.OnCombat(76924, n += 300);
+		CHECK(Current(k).Key == "forge4b");
+		CHECK(k.OnKey("w4", n += 300) == rc::Match::Advanced);       // the second press of 4
+		CHECK(Current(k).Key == "forge2a");
+		k.OnCombat(77366, n += 400);
+		CHECK(Current(k).Key == "forge2a");
+
+		// a press that nothing follows (out of range, interrupted) is taken back
+		CHECK(k.OnKey("w2", n += 300) == rc::Match::Advanced);
+		CHECK(Current(k).Key == "forge2b");
+		k.SettleSkips(n += 2000);
+		CHECK(Current(k).Key == "forge2b");
+		k.SettleSkips(n += 2000);
+		CHECK(Current(k).Key == "forge2a");
+		CHECK(k.DynamicState() == "forge");
+
+		// auto attacks are not led by their key, and a key for a skill not being asked for does nothing
+		CHECK(k.OnKey("w5", n += 100) != rc::Match::Advanced);
+		CHECK(Current(k).Key == "forge2a");
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");
