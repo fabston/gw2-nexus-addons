@@ -198,7 +198,6 @@ static std::atomic<uint32_t>     ArcAgeMaxMs[2];
 static std::atomic<uint32_t>     AreaDelayMs{ 0 };        // how far the slow feed runs behind the fast one
 static std::atomic<int64_t>      ArcClockOffset{ INT64_MAX }; // ArcDPS's event clock against this process's, see OnArcEvent
 static std::atomic<int64_t>      ArcRawDelta[2];          // clock now minus the event's own time field, last combat event (diagnostics)
-static uint64_t                  ArcLocalBuffAt = 0;      // the fast feed carries buff applications too
 static uint64_t                  ArcTargetId    = 0;      // enemy the player last hit (ArcDPS id)
 static uint32_t                  ArcTargetSpecies = 0;
 static std::map<uint64_t, uint64_t> BarAnnounced;         // enemy id -> when its break bar was last called out
@@ -268,7 +267,7 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "the queue no longer runs ahead when you press faster than the game casts, and F4 or weapon swap pressed too early is ignored.";
+static const char* const kWhatsNew    = "the new bar icon now shows, the overlay follows Radiant Shroud in and out of the Forge, and a dropped key press is taken back sooner.";
 static std::atomic<bool> TypingInOverlay{ false }; // an ImGui text field has the keyboard (set each frame)
 
 static uint64_t Now() { return GetTickCount64(); }
@@ -460,7 +459,8 @@ static void LoadSettings()
 					for (auto skill = file.value().begin(); skill != file.value().end(); ++skill) { Settings.LearnedCd[file.key()][skill.key()] = skill.value().get<float>(); }
 				}
 			}
-			if (j.contains("learned_ids") && j["learned_ids"].is_object())
+			// IDs learned from buff names in 0.5.17 - 0.5.20 are dropped once; the real ones are learned again from hits
+			if (j.value("learned_ids_rev", 1) >= 2 && j.contains("learned_ids") && j["learned_ids"].is_object())
 			{
 				for (auto file = j["learned_ids"].begin(); file != j["learned_ids"].end(); ++file)
 				{
@@ -563,6 +563,7 @@ static void SaveSettings()
 		j["prefight_opener"] = Settings.PrefightOpener;
 		j["max_health"]   = Settings.MaxHealth;
 		j["burst_pct"]    = Settings.BurstPct;
+		j["learned_ids_rev"] = 2;
 		j["read_arc_logs"] = Settings.ReadArcLogs;
 		j["quick_access"] = Settings.QuickAccess;
 		j["last_version"] = Settings.LastVersion;
@@ -807,11 +808,6 @@ static void WriteDefaultRotation(bool aOverwrite)
 		Settings.BuiltInHashes[builtIn.File] = hash;
 		MarkDirty();
 	}
-}
-
-static bool IsWeaponSlot(const std::string& aSlot)
-{
-	return aSlot.size() == 2 && aSlot[0] == 'w' && aSlot[1] >= '1' && aSlot[1] <= '5';
 }
 
 static bool IsUtilitySlot(const std::string& aSlot)
@@ -1072,7 +1068,7 @@ static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, con
 
 		// An event the addon has no ID for, but whose name is exactly one of the rotation's skills, is that skill
 		// under another ID (buff applications and later hits often are). Remember it.
-		if (!Engine.IsKnownId(aId) && aName && aName[0])
+		if (!aIsBuff && !Engine.IsKnownId(aId) && aName && aName[0])
 		{
 			for (size_t i = 0; i < mine.Skills.size(); i++)
 			{
@@ -1290,45 +1286,17 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 				char text[128];
 				snprintf(text, sizeof(text), "%s %s (happened %.1fs ago)", data->skillname && data->skillname[0] ? data->skillname : "Kit buff", on ? "on" : "off", age / 1000.0f);
 				LogStateLocked(aSource, "state", text);
-				if (on && Engine.OnKitBuff(true, now - std::min<uint64_t>(age, now), now) == rc::Match::Advanced)
+				if (Engine.OnKitBuff(on, now - std::min<uint64_t>(age, now), now) == rc::Match::Advanced)
 				{
-					LogStateLocked(aSource, "state", "In the kit: taken from its buff, the key was not counted");
+					LogStateLocked(aSource, "state", on ? "In the kit: taken from its buff, the key was not counted" : "Out of the kit: taken from its buff, the key was not counted");
 				}
 				return;
 			}
 		}
 	}
 
-	// A buff the player just put up is evidence that the skill granting it was used: the only evidence there is
-	// for stances and signets that never hit anything. Taken from the fast feed; from the slow one only when the
-	// fast one carries no buffs at all (a late copy must not count the cast a second time).
-	if ((ev->IsStatechange == kArcBuffApply) && self && !boonId)
-	{
-		bool use = feed == 0;
-		{
-			std::lock_guard<std::mutex> lock(Mutex);
-			if (feed == 0) { ArcLocalBuffAt = Now(); }
-			else           { use = !ArcLocalBuffAt; }
-			// Only buffs that belong to a skill with a key of its own (a stance, a signet, a virtue). Boons and
-			// conditions are none of the rotation's business, and a weapon skill is tracked by its hits.
-			bool wanted = false;
-			const rc::Rotation* rot = Engine.GetRotation();
-			if (rot && use)
-			{
-				if (const std::vector<int>* known = Engine.SkillsForId(ev->SkillID))
-				{
-					for (int skill : *known) { wanted |= (size_t)skill < rot->Skills.size() && !IsWeaponSlot(rot->Skills[skill].Slot); }
-				}
-				else if (data->skillname && data->skillname[0])
-				{
-					for (const rc::Skill& skill : rot->Skills) { wanted |= !IsWeaponSlot(skill.Slot) && _stricmp(skill.Name.c_str(), data->skillname) == 0; }
-				}
-			}
-			use = use && wanted;
-		}
-		if (use) { ArcEventsSeen++; FeedCombat(aSource, "buff", ev->SkillID, data->skillname, true, false, age); }
-		return;
-	}
+	// Buffs are not taken as evidence of a cast. The ones that carry a skill's name turned out to be that skill's
+	// passive effect as often as its activation (Radiant Justice, Radiant Resolve), which no timing can tell apart.
 	if (buffState) { return; }
 
 	if (ev->IsStatechange)
@@ -2967,8 +2935,10 @@ static void PumpLogReview(uint64_t aNow)
 ///----------------------------------------------------------------------------------------------------
 #define QA_ID      "QA_ROTACOACH"
 #define QA_MENU_ID "QACTX_ROTACOACH"
-#define QA_ICON    "ICON_ROTACOACH"
-#define QA_ICON_HV "ICON_ROTACOACH_HOVER"
+// Nexus keeps the first picture it is given under a name for as long as the game runs, also across an addon
+// update. The version in the name makes sure a redrawn icon is actually shown.
+#define QA_ICON    "ICON_ROTACOACH_" RC_STR(ADDON_VER_MAJOR) "_" RC_STR(ADDON_VER_MINOR) "_" RC_STR(ADDON_VER_BUILD)
+#define QA_ICON_HV QA_ICON "_HOVER"
 static std::vector<uint8_t> QaIconData[2];
 static bool                 QaAdded = false;
 

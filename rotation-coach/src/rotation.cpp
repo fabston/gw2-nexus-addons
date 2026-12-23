@@ -783,7 +783,7 @@ namespace rc
 	// player is on a weapon, and no exit was seen since, the player is in the kit.
 	Match Engine::OnKitBuff(bool aOn, uint64_t aHappenedMs, uint64_t aNowMs)
 	{
-		if (!Rot || !IsDynamic() || !aOn || !IsWeaponSet(D.State)) { return Match::None; }
+		if (!Rot || !IsDynamic()) { return Match::None; }
 		if (aNowMs < aHappenedMs || aNowMs - aHappenedMs > 6000) { return Match::None; }
 		int enter = -1, leave = -1;
 		for (size_t i = 0; i < Rot->Skills.size(); i++)
@@ -792,11 +792,22 @@ namespace rc
 			if (skill.To.empty() || skill.To == "other" || skill.DetectMode == Detect::Combat) { continue; }
 			if (skill.To == "weapon") { leave = (int)i; } else { enter = (int)i; }
 		}
-		if (enter < 0) { return Match::None; }
-		if (leave >= 0 && LastAccept[leave] && LastAccept[leave] + 300 >= aHappenedMs) { return Match::None; } // in and out again already
-		LastCast[enter]   = 0; // whatever the estimate said, the game let the player in
-		LastAccept[enter] = 0;
-		return OnKey(Rot->Skills[enter].Slot, aNowMs);
+		if (enter < 0 || leave < 0) { return Match::None; }
+		bool inKit = LastAccept[enter] && LastAccept[enter] > LastAccept[leave] && !IsWeaponSet(D.State);
+
+		if (aOn)
+		{
+			if (!IsWeaponSet(D.State)) { return Match::None; }                                          // already there
+			if (LastAccept[leave] && LastAccept[leave] + 300 >= aHappenedMs) { return Match::None; }   // in and out again already
+			LastCast[enter]   = 0; // whatever the estimate said, the game let the player in
+			LastAccept[enter] = 0;
+			return OnKey(Rot->Skills[enter].Slot, aNowMs);
+		}
+		// The buff came off: the player is out, whether they pressed the key or the kit ran out by itself.
+		if (!inKit) { return Match::None; }
+		if (LastAccept[enter] + 300 >= aHappenedMs) { return Match::None; }                              // that was the visit before this one
+		LastAccept[leave] = 0;
+		return OnKey(Rot->Skills[leave].Slot, aNowMs);
 	}
 
 	void Engine::OnKill(uint64_t aNowMs)
@@ -849,27 +860,34 @@ namespace rc
 	}
 
 	// A press of an event-confirmed skill that the game never reported did not fire.
+	// Takes back a key press that was counted ahead of its hit: the skill is not recharging after all, and where the
+	// estimate had said "ready" too early, the estimate gets longer.
+	void Engine::FailLead(size_t aSkill, uint64_t aNowMs, bool aRestoreStance)
+	{
+		size_t   s       = aSkill;
+		uint64_t pressed = LeadAt[s];
+		LeadAt[s] = 0;
+		if (!pressed || LastCast[s] != pressed) { return; } // cast again since, by other means
+		LastCast[s] = LeadPrev[s];
+		LastSeen[s] = LeadPrev[s];
+		if (!CastTimes[s].empty() && CastTimes[s].back() == pressed) { CastTimes[s].pop_back(); }
+		float base = Rot->Skills[s].Cooldown;
+		if (base > 0.0f && LeadPrev[s] && pressed > LeadPrev[s])
+		{
+			float elapsed = (float)(pressed - LeadPrev[s]) / 1000.0f;
+			if (elapsed < base) { LearnedCd[s] = std::min(base, std::max(EffectiveCooldown((int)s) * 1.1f, elapsed + 1.0f) / CooldownScale); }
+		}
+		if (aRestoreStance && LastAdvance == pressed) { D = LeadCtx; } // nothing else has happened since: back to the stance state before it
+		if (IsDynamic()) { Replan(aNowMs); }
+	}
+
 	void Engine::ExpirePresses(uint64_t aNowMs)
 	{
 		// A key press moved the queue on, and no hit followed: the skill did not go off (still recharging, out of
-		// range, interrupted). Put it back, and where the estimate said "ready", make the estimate longer.
+		// range, interrupted). Put it back.
 		for (size_t s = 0; s < LeadAt.size(); s++)
 		{
-			if (!LeadAt[s] || aNowMs < LeadAt[s] || aNowMs - LeadAt[s] < 3500) { continue; }
-			uint64_t pressed = LeadAt[s];
-			LeadAt[s] = 0;
-			if (LastCast[s] != pressed) { continue; } // cast again since, by other means
-			LastCast[s] = LeadPrev[s];
-			LastSeen[s] = LeadPrev[s];
-			if (!CastTimes[s].empty() && CastTimes[s].back() == pressed) { CastTimes[s].pop_back(); }
-			float base = Rot->Skills[s].Cooldown;
-			if (base > 0.0f && LeadPrev[s] && pressed > LeadPrev[s])
-			{
-				float elapsed = (float)(pressed - LeadPrev[s]) / 1000.0f;
-				if (elapsed < base) { LearnedCd[s] = std::min(base, std::max(EffectiveCooldown((int)s) * 1.1f, elapsed + 1.0f) / CooldownScale); }
-			}
-			if (LastAdvance == pressed) { D = LeadCtx; } // nothing else has happened since: back to the stance state before it
-			if (IsDynamic()) { Replan(aNowMs); }
+			if (LeadAt[s] && aNowMs >= LeadAt[s] && aNowMs - LeadAt[s] >= 3500) { FailLead(s, aNowMs, true); }
 		}
 		for (size_t s = 0; s < PendingPress.size(); s++)
 		{
@@ -1235,6 +1253,23 @@ namespace rc
 		}
 		std::vector<int> fresh = NoteCast(skills, aNowMs, true);
 
+		// A different skill has just gone off while a counted key press is still waiting for its hit: the game
+		// dropped that press. Take it back now instead of after the full wait, so the next press counts again.
+		if (IsDynamic() && !fresh.empty())
+		{
+			bool real = false;
+			for (int skill : fresh)
+			{
+				bool filler = false;
+				for (const auto& state : Rot->Dyn) { filler |= state.second.Filler == skill; }
+				real |= !filler && Rot->Skills[skill].Set != "instant" && Rot->Skills[skill].DetectMode == Detect::Combat;
+			}
+			for (size_t s = 0; real && s < LeadAt.size(); s++)
+			{
+				if (LeadAt[s] && !Contains(fresh, (int)s) && aNowMs >= LeadAt[s] && aNowMs - LeadAt[s] > 700) { FailLead(s, aNowMs, false); }
+			}
+		}
+
 		for (int offset = 0; offset <= Lookahead; offset++)
 		{
 			const Step* step = StepAt(Pos + offset);
@@ -1357,6 +1392,15 @@ namespace rc
 				if (EventConfirmed[only]) { if (looksReady && !PendingPress[only]) { PendingPress[only] = aNowMs; } } // the game's report will count it
 				else if (looksReady)      { NoteCast({ only }, aNowMs); }
 			}
+		}
+
+		// The key of a weapon swap or of entering / leaving a kit: a counted press that is still waiting for its hit
+		// will not get one on the other side. Take those back first (it replans, so before any step is looked at).
+		if (IsDynamic())
+		{
+			bool moves = false;
+			for (const Skill& skill : Rot->Skills) { moves |= skill.Slot == aSlot && !skill.To.empty() && skill.DetectMode != Detect::Combat; }
+			for (size_t s = 0; moves && s < LeadAt.size(); s++) { if (LeadAt[s]) { FailLead(s, aNowMs, false); } }
 		}
 
 		// Enter/Exit Forge and weapon swap produce no game event at all, so their key is the only sign of them.

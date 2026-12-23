@@ -1093,6 +1093,47 @@ int main(int argc, char** argv)
 		CHECK(k.DynamicState() == "forge");
 	}
 
+	// --- from a 0.5.20 play log
+	{
+		// Radiant Shroud comes off 2.7s after the fact. If the overlay still believes the player is in the Forge
+		// (it ran out by itself, or the F4 press was missed), it follows; a visit entered since is left alone.
+		rc::Engine k;
+		k.DynamicWanted = true; k.CooldownScale = 1.0f;
+		k.SetRotation(&rot);
+		uint64_t n = 180000000;
+		k.SmartRestart(n, true);
+		k.OnCombat(9146, n += 400);
+		k.OnKey("f4", n += 3000);
+		CHECK(k.DynamicState() == "forge");
+		uint64_t entered = n;
+		CHECK(k.OnKitBuff(false, entered - 4000, n + 500) == rc::Match::None);   // the "off" of an earlier visit
+		CHECK(k.DynamicState() == "forge");
+		CHECK(k.OnKitBuff(false, entered + 6000, entered + 8700) == rc::Match::Advanced);
+		CHECK(k.DynamicState() == "gs");
+		CHECK(k.OnKitBuff(false, entered + 6000, entered + 8800) == rc::Match::None); // already out
+
+		// A counted key press that the game dropped is taken back as soon as another skill lands, so the next
+		// press counts at once instead of 3.5s later.
+		rc::Engine q;
+		q.DynamicWanted = true; q.KeyLead = true; q.CooldownScale = 1.0f;
+		q.SetRotation(&rot);
+		n = 181000000;
+		q.SmartRestart(n, true);
+		CHECK(q.OnKey("w4", n += 400) == rc::Match::Advanced);       // Symbol of Resolution, counted on the press
+		CHECK(Current(q).Key == "gs2");
+		q.OnCombat(9080, n += 1200);                                 // but Leap of Faith is what went off
+		CHECK(Current(q).Key == "gs4");                              // the symbol is asked for again
+		CHECK(q.OnKey("w4", n += 300) == rc::Match::Advanced);       // and its key counts again right away
+		// leaving for the Forge settles a press still waiting
+		q.OnCombat(9146, n += 400);
+		CHECK(q.OnKey("w2", n += 600) == rc::Match::Advanced);
+		q.OnKey("f4", n += 400);
+		CHECK(q.DynamicState() == "forge");
+		int ww = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "gs2") { ww = (int)i; } }
+		CHECK(q.Remaining(ww, n) == 0.0f);                           // Whirling Wrath never fired: not recharging
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

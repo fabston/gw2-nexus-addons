@@ -304,6 +304,7 @@ namespace rc
 		std::vector<bool>                              EventConfirmed; // the game reports it after a press
 		std::vector<uint64_t>                          PendingPress;   // a press still waiting for that report
 		std::vector<uint64_t>                          LeadAt;         // KeyLead: when a weapon skill's key moved the queue on, until its hit confirms it
+		void FailLead(size_t aSkill, uint64_t aNowMs, bool aRestoreStance);
 		std::vector<uint64_t>                          LeadPrev;       // ... and when it was last cast before that
 		DynCtx                                         LeadCtx;        // ... and the stance state before the latest such press
 		std::string                                    LeadSlot;       // the latest such press, to ignore a key held down or mashed
