@@ -229,6 +229,7 @@ def spear_luminary(base):
         "dynamic": {
             "start": "prefight",
             "start_weapon": "spear",
+            "kit_buff": 77142,
             "set_stance": {"forge": "forge_long"},
             "weave": ["effulgent", "f1", "f2"],
             "weave_hold": {"after_kit_onto": "spear", "until": "gs3"},

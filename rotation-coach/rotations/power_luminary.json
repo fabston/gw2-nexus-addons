@@ -110,6 +110,7 @@
     ],
     "start": "prefight",
     "start_weapon": "gs",
+ "kit_buff": 77142,
     "weave": ["effulgent", "f1", "f2"],
     "states": {
       "prefight": {

@@ -87,6 +87,7 @@
   "dynamic": {
     "start": "prefight",
     "start_weapon": "spear",
+    "kit_buff": 77142,
     "set_stance": {
       "forge": "forge_long"
     },

@@ -1027,6 +1027,35 @@ int main(int argc, char** argv)
 		CHECK(!c.IsEventConfirmed(f1));
 	}
 
+	// --- the kit's buff corrects a missed entry
+	{
+		CHECK(rot.DynKitBuff == 77142);
+		rc::Engine k;
+		k.DynamicWanted = true;
+		k.SetRotation(&rot);
+		uint64_t n = 160000000;
+		k.SmartRestart(n, true);
+		k.OnCombat(9146, n += 400);
+		k.OnCombat(9081, n += 1200);
+		CHECK(k.DynamicState() == "gs");
+		// Radiant Shroud went up 2.6s ago and no F4 was counted: the player is in the Forge
+		CHECK(k.OnKitBuff(true, n + 400, n + 3000) == rc::Match::Advanced);
+		CHECK(k.DynamicState() == "forge");
+		// normal case: F4 was counted, the buff report changes nothing
+		k.OnKey("f4", n += 9000);
+		CHECK(k.DynamicState() == "gs");
+		n += 12000;
+		k.OnKey("f4", n);
+		CHECK(k.DynamicState() == "forge");
+		CHECK(k.OnKitBuff(true, n + 100, n + 2700) == rc::Match::None);
+		CHECK(k.DynamicState() == "forge");
+		// a short visit: in and out before the buff report arrives; it must not put the player back in
+		k.OnKey("f4", n += 1500);
+		CHECK(k.DynamicState() == "gs");
+		CHECK(k.OnKitBuff(true, n - 1400, n + 1200) == rc::Match::None);
+		CHECK(k.DynamicState() == "gs");
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

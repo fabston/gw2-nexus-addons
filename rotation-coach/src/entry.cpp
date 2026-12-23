@@ -1272,6 +1272,31 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		}
 	}
 
+	// The buff the game gives while in the kit (Radiant Shroud in the Forge): shown in the log both ways, and when it
+	// goes up while the addon still believes the player is on a weapon, the addon follows.
+	if (buffState && !boonId)
+	{
+		bool on  = (ev->IsStatechange == kArcBuffApply || ev->IsStatechange == kArcBuffInitial) && data->dst && data->dst->IsSelf;
+		bool off = ev->IsStatechange == kArcBuffRemoveAll && self;
+		if (on || off)
+		{
+			std::lock_guard<std::mutex> lock(Mutex);
+			const rc::Rotation* rot = Engine.GetRotation();
+			if (rot && rot->DynKitBuff && ev->SkillID == rot->DynKitBuff)
+			{
+				uint64_t now = Now();
+				char text[128];
+				snprintf(text, sizeof(text), "%s %s (happened %.1fs ago)", data->skillname && data->skillname[0] ? data->skillname : "Kit buff", on ? "on" : "off", age / 1000.0f);
+				LogStateLocked(aSource, "state", text);
+				if (on && Engine.OnKitBuff(true, now - std::min<uint64_t>(age, now), now) == rc::Match::Advanced)
+				{
+					LogStateLocked(aSource, "state", "In the kit: taken from its buff, the key was not counted");
+				}
+				return;
+			}
+		}
+	}
+
 	// A buff the player just put up is evidence that the skill granting it was used: the only evidence there is
 	// for stances and signets that never hit anything. Taken from the fast feed; from the slow one only when the
 	// fast one carries no buffs at all (a late copy must not count the cast a second time).

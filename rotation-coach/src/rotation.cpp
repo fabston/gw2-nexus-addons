@@ -197,6 +197,7 @@ namespace rc
 					}
 				}
 				DynStartWeapon = dyn.value("start_weapon", std::string());
+				DynKitBuff     = dyn.value("kit_buff", 0u);
 				if (dyn.contains("set_stance") && dyn["set_stance"].is_object())
 				{
 					for (auto m = dyn["set_stance"].begin(); m != dyn["set_stance"].end(); ++m)
@@ -774,6 +775,28 @@ namespace rc
 		if (IsWeaponSet(D.State)) { D.State = CurWeapon; D.Since = aNowMs; D.Order = 0; }
 		D.Weapon = CurWeapon;
 		Replan(aNowMs);
+	}
+
+	// Entering and leaving a kit has no event, only the key, and a key press can be wrong (pressed while the kit
+	// was still recharging, or not seen at all). The buff the game gives while in the kit is proof. It arrives on
+	// the slow feed, seconds late, so it only corrects: if the buff went up and the addon still believes the
+	// player is on a weapon, and no exit was seen since, the player is in the kit.
+	Match Engine::OnKitBuff(bool aOn, uint64_t aHappenedMs, uint64_t aNowMs)
+	{
+		if (!Rot || !IsDynamic() || !aOn || !IsWeaponSet(D.State)) { return Match::None; }
+		if (aNowMs < aHappenedMs || aNowMs - aHappenedMs > 6000) { return Match::None; }
+		int enter = -1, leave = -1;
+		for (size_t i = 0; i < Rot->Skills.size(); i++)
+		{
+			const Skill& skill = Rot->Skills[i];
+			if (skill.To.empty() || skill.To == "other" || skill.DetectMode == Detect::Combat) { continue; }
+			if (skill.To == "weapon") { leave = (int)i; } else { enter = (int)i; }
+		}
+		if (enter < 0) { return Match::None; }
+		if (leave >= 0 && LastAccept[leave] && LastAccept[leave] + 300 >= aHappenedMs) { return Match::None; } // in and out again already
+		LastCast[enter]   = 0; // whatever the estimate said, the game let the player in
+		LastAccept[enter] = 0;
+		return OnKey(Rot->Skills[enter].Slot, aNowMs);
 	}
 
 	void Engine::OnKill(uint64_t aNowMs)

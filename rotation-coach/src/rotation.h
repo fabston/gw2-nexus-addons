@@ -120,6 +120,7 @@ namespace rc
 		std::map<std::string, DynState> Dyn; // stance name (= skill 'set') -> priorities; empty = no dynamic mode
 		std::string        DynStart;         // stance a fight starts in
 		std::vector<int>   DynWeave;         // instants to press whenever they are ready, whatever else is happening
+		uint32_t           DynKitBuff = 0;   // buff the game puts on the player while in the kit (Radiant Shroud in the Forge)
 		std::string        DynStartWeapon;   // weapon in hand at the start, when the starting stance is a kit
 		std::map<std::string, std::string> DynSetStance; // skill 'set' -> stance to assume when such a skill is cast out of nowhere
 		std::string        DynHoldStance;    // weave is held back from leaving a kit onto this weapon ...
@@ -192,6 +193,7 @@ namespace rc
 		void SmartRestart(uint64_t aNowMs, bool aFromTop = false);
 		// The target died: skills that reset on a kill are ready again.
 		void OnKill(uint64_t aNowMs);
+		Match OnKitBuff(bool aOn, uint64_t aHappenedMs, uint64_t aNowMs); // the kit's buff went up or came off
 		// The weapon swap key was pressed out of combat, where swapping has no recharge and no rotation step.
 		void OnSwapOutOfCombat(uint64_t aNowMs);
 		// Moves past optional steps whose skill is still recharging. Returns true if the position changed.
