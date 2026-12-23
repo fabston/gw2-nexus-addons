@@ -267,7 +267,7 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "the new bar icon now shows, the overlay follows Radiant Shroud in and out of the Forge, and a dropped key press is taken back sooner.";
+static const char* const kWhatsNew    = "a new, quieter bar icon: a tile and a double arrow.";
 static std::atomic<bool> TypingInOverlay{ false }; // an ImGui text field has the keyboard (set each frame)
 
 static uint64_t Now() { return GetTickCount64(); }
@@ -2942,28 +2942,41 @@ static void PumpLogReview(uint64_t aNow)
 static std::vector<uint8_t> QaIconData[2];
 static bool                 QaAdded = false;
 
-// The icon is drawn here rather than shipped as a file: a bold circular arrow around a dot, white like the other
-// icons in the bar and gold under the mouse. Each pixel is sampled 4x4 for smooth edges. The result is an
-// uncompressed 32-bit TGA, which Nexus decodes.
+// The icon is drawn here rather than shipped as a file: one filled tile followed by a double arrow, "press this,
+// then the next", which is what the overlay itself shows. It uses the muted grey of the game's own menu icons
+// (lighter at the top, darker below) and is brighter under the mouse. Each pixel is sampled 4x4 for smooth
+// edges. The result is an uncompressed 32-bit TGA, which Nexus decodes.
 static std::vector<uint8_t> MakeQaIcon(bool aHover)
 {
-	const int   size = 64, sub = 4;
-	const float pi = 3.14159265f, centre = size * 0.5f, inner = 15.5f, outer = 24.5f;
-	const float from = -20.0f * pi / 180.0f, to = 262.0f * pi / 180.0f; // the arc, clockwise on screen
-	// arrow head at the end of the arc, pointing the way it turns
-	const float mid = (inner + outer) * 0.5f;
-	const float px = centre + mid * cosf(to), py = centre + mid * sinf(to);
-	const float tx = -sinf(to), ty = cosf(to), rx = cosf(to), ry = sinf(to);
-	const float ax = px + tx * 15.0f, ay = py + ty * 15.0f;
-	const float bx = px + rx * 11.5f, by = py + ry * 11.5f;
-	const float cx = px - rx * 11.5f, cy = py - ry * 11.5f;
-	auto side = [](float aX, float aY, float aX1, float aY1, float aX2, float aY2) { return (aX - aX2) * (aY1 - aY2) - (aX1 - aX2) * (aY - aY2); };
+	const int size = 64, sub = 4;
+	auto tile = [](float aX, float aY)
+	{
+		const float x0 = 9.0f, y0 = 20.0f, x1 = 31.0f, y1 = 42.0f, r = 3.5f; // rounded square
+		if (aX < x0 || aX > x1 || aY < y0 || aY > y1) { return false; }
+		float cx = std::clamp(aX, x0 + r, x1 - r), cy = std::clamp(aY, y0 + r, y1 - r);
+		return (aX - cx) * (aX - cx) + (aY - cy) * (aY - cy) <= r * r;
+	};
+	auto stroke = [](float aX, float aY, float aX0, float aY0, float aX1, float aY1)
+	{
+		float vx = aX1 - aX0, vy = aY1 - aY0;
+		float u  = std::clamp(((aX - aX0) * vx + (aY - aY0) * vy) / (vx * vx + vy * vy), 0.0f, 1.0f);
+		float dx = aX - (aX0 + u * vx), dy = aY - (aY0 + u * vy);
+		return dx * dx + dy * dy <= 2.6f * 2.6f;
+	};
+	auto chevron = [&](float aX, float aY, float aLeft)
+	{
+		return stroke(aX, aY, aLeft, 21.0f, aLeft + 9.0f, 31.0f) || stroke(aX, aY, aLeft + 9.0f, 31.0f, aLeft, 41.0f);
+	};
 
 	std::vector<uint8_t> tga(18 + size * size * 4, 0);
 	tga[2] = 2; tga[12] = (uint8_t)size; tga[14] = (uint8_t)size; tga[16] = 32; tga[17] = 0x28; // top-left origin, 8 alpha bits
-	const uint8_t r = 255, g = aHover ? 214 : 255, b = aHover ? 110 : 255;
+	const float top[3] = { aHover ? 236.0f : 196.0f, aHover ? 232.0f : 192.0f, aHover ? 214.0f : 176.0f };
+	const float low[3] = { aHover ? 206.0f : 140.0f, aHover ? 202.0f : 137.0f, aHover ? 186.0f : 124.0f };
 	for (int y = 0; y < size; y++)
 	{
+		float shade = std::clamp((y - 12.0f) / 40.0f, 0.0f, 1.0f);
+		const uint8_t r = (uint8_t)(top[0] + (low[0] - top[0]) * shade), g = (uint8_t)(top[1] + (low[1] - top[1]) * shade),
+					  b = (uint8_t)(top[2] + (low[2] - top[2]) * shade);
 		for (int x = 0; x < size; x++)
 		{
 			int covered = 0;
@@ -2972,20 +2985,7 @@ static std::vector<uint8_t> MakeQaIcon(bool aHover)
 				for (int sx = 0; sx < sub; sx++)
 				{
 					float fx = x + (sx + 0.5f) / sub, fy = y + (sy + 0.5f) / sub;
-					float dx = fx - centre, dy = fy - centre, dist = sqrtf(dx * dx + dy * dy);
-					bool  in = dist <= 5.0f; // the dot: "now"
-					if (!in && dist >= inner && dist <= outer)
-					{
-						float angle = atan2f(dy, dx);
-						if (angle < from) { angle += 2.0f * pi; }
-						in = angle >= from && angle <= to;
-					}
-					if (!in)
-					{
-						float d1 = side(fx, fy, ax, ay, bx, by), d2 = side(fx, fy, bx, by, cx, cy), d3 = side(fx, fy, cx, cy, ax, ay);
-						in = !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
-					}
-					covered += in ? 1 : 0;
+					covered += (tile(fx, fy) || chevron(fx, fy, 37.0f) || chevron(fx, fy, 47.0f)) ? 1 : 0;
 				}
 			}
 			uint8_t* out = &tga[18 + (y * size + x) * 4];
