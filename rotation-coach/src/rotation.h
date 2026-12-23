@@ -243,6 +243,7 @@ namespace rc
 
 		// Step at aPosition (absolute, opener first then the loop repeating). nullptr past the end.
 		const Step* StepAt(size_t aPosition) const;
+		std::vector<size_t> Preview(int aCount, uint64_t aNowMs) const; // positions of the next steps that will really come up
 		size_t Position() const { return Pos; }
 		// Position of the step the player actually did last, or -1 right after a restart.
 		long long PreviousPosition() const { return PrevPos; }

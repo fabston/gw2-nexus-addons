@@ -267,7 +267,7 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "a new, quieter bar icon: a tile and a double arrow.";
+static const char* const kWhatsNew    = "in fixed order, a skill that will still be recharging at its turn is no longer shown in the preview and then dropped.";
 static std::atomic<bool> TypingInOverlay{ false }; // an ImGui text field has the keyboard (set each frame)
 
 static uint64_t Now() { return GetTickCount64(); }
@@ -1910,7 +1910,7 @@ static void RenderOverlay()
 		size_t      pos    = Engine.Position();
 
 		// columns: [previous] [CURRENT] [next] [next] ...
-		struct Column { size_t Pos; const rc::Step* Step; float Icon; float Width; int Kind; };
+		struct Column { size_t Pos; const rc::Step* Step; float Icon; float Width; int Kind; int Ahead; };
 		std::vector<Column> columns;
 		auto addColumn = [&](size_t aPos, int aKind)
 		{
@@ -1920,7 +1920,7 @@ static void RenderOverlay()
 			float instSize  = aKind == 0 ? inst : inst * 0.72f;
 			float withWidth = step->With.empty() ? 0.0f : step->With.size() * instSize + (step->With.size() - 1) * gap * 0.5f;
 			if (Settings.InstantsInline) { withWidth = 0.0f; } // drawn in the row itself, after the skill
-			columns.push_back(Column{ aPos, step, icon, std::max(icon, withWidth), aKind });
+			columns.push_back(Column{ aPos, step, icon, std::max(icon, withWidth), aKind, 0 });
 		};
 		// Instants belong to the skill they are pressed during. Casting that skill moves the rotation on, but its
 		// instants are still owed: for a few seconds they stay lit next to the finished skill until pressed.
@@ -1938,7 +1938,16 @@ static void RenderOverlay()
 		// the dimmed tile on the left is the step the player really just did; there is none right after a restart
 		if ((Settings.ShowPrevious || !owed.empty()) && Engine.PreviousPosition() >= 0) { addColumn((size_t)Engine.PreviousPosition(), -1); }
 		addColumn(pos, 0);
-		for (int i = 1; i <= Settings.Upcoming; i++) { addColumn(pos + i, 1); }
+		// only steps that will really come up: one whose skill is still recharging at its turn is not shown
+		{
+			int ahead = 0;
+			for (size_t next : Engine.Preview(Settings.Upcoming, now))
+			{
+				size_t before = columns.size();
+				addColumn(next, 1);
+				if (columns.size() > before) { columns.back().Ahead = ahead++; }
+			}
+		}
 
 		float x = origin.x;
 		// The row reads like the guide's notation: NOW > next > next > next. On every step the queue slides one
@@ -1975,7 +1984,7 @@ static void RenderOverlay()
 			IconStyle style;
 			style.Optional = col.Step->Optional;
 			// each step further away is a little fainter
-			float ahead    = col.Kind == 1 ? std::max(0.45f, 0.95f - 0.13f * (float)(col.Pos - pos - 1)) : 1.0f;
+			float ahead    = col.Kind == 1 ? std::max(0.45f, 0.95f - 0.13f * (float)col.Ahead) : 1.0f;
 			style.Alpha    = col.Kind < 0 ? 0.30f : ahead;
 			style.Border   = col.Kind == 0 ? 3.0f * scale : 1.5f * scale;
 			// Only the skill to press now shows a recharge countdown. A later tile is planned for when it is back,

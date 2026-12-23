@@ -1134,6 +1134,37 @@ int main(int argc, char** argv)
 		CHECK(q.Remaining(ww, n) == 0.0f);                           // Whirling Wrath never fired: not recharging
 	}
 
+	// --- fixed order: the preview does not show a step that will be dropped when it is reached
+	{
+		rc::Engine f;
+		f.CooldownScale = 1.0f;
+		f.SetRotation(&rot);
+		int daring = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "daring") { daring = (int)i; } }
+		uint64_t n = 190000000;
+		auto shows = [&](uint64_t aNow)
+		{
+			bool found = false;
+			for (size_t p : f.Preview(6, aNow)) { found |= f.StepAt(p)->Skill == daring; }
+			return found;
+		};
+		// walk to two steps before the elite, with everything ready: it is in the preview
+		size_t at = 0;
+		for (size_t p = 0; p < rot.Opener.size(); p++) { if (rot.Opener[p].Skill == daring) { at = p; break; } }
+		CHECK(at >= 2);
+		while (f.Position() + 2 < at) { f.Skip(n += 700); }
+		CHECK(shows(n));
+		// the elite was used 20s ago (60s recharge): it would be dropped on arrival, so it is not shown
+		f.OnKey("elite", n - 20000);
+		f.Reset();
+		while (f.Position() + 2 < at) { f.Skip(n += 700); }
+		CHECK(f.Remaining(daring, n) > 30.0f);
+		CHECK(!shows(n));
+		// and every position the preview gives is a step that exists, in rising order
+		size_t last = f.Position();
+		for (size_t p : f.Preview(6, n)) { CHECK(f.StepAt(p) != nullptr && p > last); last = p; }
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

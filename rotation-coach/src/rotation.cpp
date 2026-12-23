@@ -985,6 +985,41 @@ namespace rc
 		SettleSkips(aNowMs);
 	}
 
+	// The steps to show after the current one. In dynamic mode that is simply the plan. In fixed order, a step whose
+	// skill will still be recharging when its turn comes is going to be passed over at that moment (see SettleSkips),
+	// so it is left out here too: a tile must not sit in the preview and then vanish just as it is reached.
+	std::vector<size_t> Engine::Preview(int aCount, uint64_t aNowMs) const
+	{
+		std::vector<size_t> out;
+		if (!Rot || aCount <= 0) { return out; }
+		if (IsDynamic())
+		{
+			for (int i = 1; i <= aCount; i++) { if (StepAt(Pos + i)) { out.push_back(Pos + i); } }
+			return out;
+		}
+		std::map<int, float> usedAt; // skill -> seconds from now at which the preview has it cast
+		float eta = 0.0f;
+		if (const Step* current = StepAt(Pos))
+		{
+			usedAt[current->Skill] = 0.0f;
+			eta = std::max(0.5f, Rot->Skills[current->Skill].Cast * CastScale);
+		}
+		for (size_t p = Pos + 1; (int)out.size() < aCount && p <= Pos + (size_t)aCount + 16; p++)
+		{
+			const Step* step = StepAt(p);
+			if (!step) { break; }
+			const Skill& skill = Rot->Skills[step->Skill];
+			auto  used = usedAt.find(step->Skill);
+			float left = used != usedAt.end() ? EffectiveCooldown(step->Skill) - (eta - used->second) : Remaining(step->Skill, aNowMs) - eta;
+			bool  skip = skill.To.empty() && (step->Optional ? left >= 0.75f : (SkipRecharging && left >= 1.5f));
+			if (skip) { continue; }
+			out.push_back(p);
+			usedAt[step->Skill] = eta;
+			eta += std::max(0.5f, skill.Cast * CastScale);
+		}
+		return out;
+	}
+
 	const Step* Engine::StepAt(size_t aPosition) const
 	{
 		if (!Rot) { return nullptr; }
