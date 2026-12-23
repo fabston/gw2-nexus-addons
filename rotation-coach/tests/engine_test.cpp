@@ -981,6 +981,52 @@ int main(int argc, char** argv)
 		CHECK(fabsf(c.Remaining(ww, n) - onTime) < 0.05f);
 	}
 
+	// --- from a 0.5.17 play log
+	{
+		// An auto attack lands while a real skill is being asked for. It must not jump the queue to an auto
+		// attack tile further along and count the skills in between as skipped.
+		rc::Engine q;
+		q.DynamicWanted = true; q.KeepAhead = 4;
+		q.SetRotation(&rot);
+		uint64_t n = 150000000;
+		q.SmartRestart(n, true);
+		CHECK(Current(q).Key == "gs4");
+		q.OnCombat(9137, n += 400);                                  // Strike
+		CHECK(Current(q).Key == "gs4");
+		CHECK(q.Stats().SkippedRequired == 0);
+
+		// The slow feed reports the buff of an instant 2.6s after it went up. Matched against the moment it
+		// happened, that confirms the key press; taken at its arrival time it would be too late to count.
+		int f1 = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "f1") { f1 = (int)i; } }
+		rc::Engine b;
+		b.DynamicWanted = true;
+		b.SetRotation(&rot);
+		uint64_t m = 151000000;
+		b.SmartRestart(m, true);
+		b.OnCombat(9146, m += 400);
+		b.OnKey("f1", m += 600);
+		CHECK(!b.IsEventConfirmed(f1));
+		b.EventAgeMs = 2600;
+		b.OnCombat(78837, m + 2700);                                 // arrives 2.7s after the press, happened 0.1s after it
+		b.EventAgeMs = 0;
+		CHECK(b.IsEventConfirmed(f1));
+
+		rc::Engine c;
+		c.DynamicWanted = true;
+		c.SetRotation(&rot);
+		m = 152000000;
+		c.SmartRestart(m, true);
+		c.OnCombat(9146, m += 400);
+		c.OnKey("f1", m += 600);
+		c.OnCombat(78837, m + 2700);                                 // no age known: outside the window, as before
+		CHECK(!c.IsEventConfirmed(f1));
+		c.EventAgeMs = 2600;
+		c.OnCombat(78837, m + 1000);                                 // happened 1.6s before the press: not this press
+		c.EventAgeMs = 0;
+		CHECK(!c.IsEventConfirmed(f1));
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

@@ -195,6 +195,10 @@ static std::atomic<uint32_t>     ArcActivationCounts[2];
 static std::atomic<uint32_t>     ArcTargetMsgs[2];        // "new target" messages (no event attached)
 static std::atomic<uint32_t>     ArcAgeMs[2];             // how old the last combat event was when it arrived
 static std::atomic<uint32_t>     ArcAgeMaxMs[2];
+static std::atomic<uint32_t>     AreaDelayMs{ 0 };        // how far the slow feed runs behind the fast one, measured from hits both report
+static std::atomic<int64_t>      ArcRawDelta[2];          // clock now minus the event's own time field, last combat event (diagnostics)
+struct SeenHit { uint32_t Skill; int32_t Value; uint64_t Target; uint64_t At; bool Used; };
+static std::deque<SeenHit>       LocalHits;               // guarded by Mutex
 static uint64_t                  ArcLocalBuffAt = 0;      // the fast feed carries buff applications too
 static uint64_t                  ArcTargetId    = 0;      // enemy the player last hit (ArcDPS id)
 static uint32_t                  ArcTargetSpecies = 0;
@@ -265,7 +269,7 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "boons are read again, sharper text, a Nexus bar icon (right-click it), and casts are checked against the ArcDPS log after each fight.";
+static const char* const kWhatsNew    = "a clearer Nexus bar icon, auto attacks no longer skip steps, and F skills can be confirmed by their buff.";
 static std::atomic<bool> TypingInOverlay{ false }; // an ImGui text field has the keyboard (set each frame)
 
 static uint64_t Now() { return GetTickCount64(); }
@@ -806,6 +810,11 @@ static void WriteDefaultRotation(bool aOverwrite)
 	}
 }
 
+static bool IsWeaponSlot(const std::string& aSlot)
+{
+	return aSlot.size() == 2 && aSlot[0] == 'w' && aSlot[1] >= '1' && aSlot[1] <= '5';
+}
+
 static bool IsUtilitySlot(const std::string& aSlot)
 {
 	return aSlot == "util1" || aSlot == "util2" || aSlot == "util3";
@@ -1077,7 +1086,9 @@ static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, con
 		}
 
 		// Which utility key did the player press just before this skill went off? That is the slot it is in.
-		if (const std::vector<int>* skills = Engine.SkillsForId(aId))
+		// Not from buff ticks or late events: those arrive long after the press, next to some other key.
+		const std::vector<int>* skills = (!aIsBuff && aAgeMs < 300) ? Engine.SkillsForId(aId) : nullptr;
+		if (skills)
 		{
 			int      pressed   = -1;
 			uint64_t pressedAt = 0;
@@ -1206,13 +1217,17 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 	if (!ev->IsStatechange || buffState)
 	{
 		uint32_t measured = (uint32_t)timeGetTime() - (uint32_t)ev->Time;
-		if (measured < 10000)
+		ArcRawDelta[feed] = (int64_t)timeGetTime() - (int64_t)ev->Time;
+		if (measured > 0 && measured < 10000)
 		{
 			age = measured;
 			ArcAgeMs[feed] = age;
 			if (age > ArcAgeMaxMs[feed]) { ArcAgeMaxMs[feed] = age; }
 		}
 	}
+	// Where the time field is of no use (it has been, in practice), the slow feed's delay is known from the
+	// hits that both feeds report: the same hit, seen twice, some seconds apart.
+	if (!age && feed == 1) { age = AreaDelayMs.load(); }
 
 	// Alacrity (30328) and quickness (1187) on the player, whoever applied them. Since mid-2026 ArcDPS reports
 	// buffs as their own record types; older builds flagged an ordinary combat record instead. Both are read.
@@ -1267,6 +1282,22 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 			std::lock_guard<std::mutex> lock(Mutex);
 			if (feed == 0) { ArcLocalBuffAt = Now(); }
 			else           { use = !ArcLocalBuffAt; }
+			// Only buffs that belong to a skill with a key of its own (a stance, a signet, a virtue). Boons and
+			// conditions are none of the rotation's business, and a weapon skill is tracked by its hits.
+			bool wanted = false;
+			const rc::Rotation* rot = Engine.GetRotation();
+			if (rot && use)
+			{
+				if (const std::vector<int>* known = Engine.SkillsForId(ev->SkillID))
+				{
+					for (int skill : *known) { wanted |= (size_t)skill < rot->Skills.size() && !IsWeaponSlot(rot->Skills[skill].Slot); }
+				}
+				else if (data->skillname && data->skillname[0])
+				{
+					for (const rc::Skill& skill : rot->Skills) { wanted |= !IsWeaponSlot(skill.Slot) && _stricmp(skill.Name.c_str(), data->skillname) == 0; }
+				}
+			}
+			use = use && wanted;
 		}
 		if (use) { ArcEventsSeen++; FeedCombat(aSource, "buff", ev->SkillID, data->skillname, true, false, age); }
 		return;
@@ -1382,6 +1413,29 @@ static void OnArcEvent(void* aArgs, const char* aSource)
 		}
 	}
 	if (ev->Result == kArcResultDefiance) { return; } // not a strike
+	if (ev->Result <= ArcDPS::CBTR_GLANCE && ev->Value != 0)
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		uint64_t now    = Now();
+		uint64_t target = data->dst ? (uint64_t)data->dst->ID : 0;
+		if (!area)
+		{
+			LocalHits.push_back(SeenHit{ ev->SkillID, ev->Value, target, now, false });
+			while (LocalHits.size() > 256 || (!LocalHits.empty() && now - LocalHits.front().At > 8000)) { LocalHits.pop_front(); }
+		}
+		else
+		{
+			for (SeenHit& hit : LocalHits)
+			{
+				if (hit.Used || hit.Skill != ev->SkillID || hit.Value != ev->Value || hit.Target != target) { continue; }
+				hit.Used = true;
+				uint32_t sample = (uint32_t)(now - hit.At);
+				uint32_t old    = AreaDelayMs.load();
+				AreaDelayMs = old ? (old * 7 + sample) / 8 : sample;
+				break;
+			}
+		}
+	}
 	if (delayedCopy) { return; }
 	if (ev->Result == kArcResultSkillUse)
 	{
@@ -2914,43 +2968,56 @@ static void PumpLogReview(uint64_t aNow)
 static std::vector<uint8_t> QaIconData[2];
 static bool                 QaAdded = false;
 
-// The icon is drawn here rather than shipped as a file: one large tile, an arrow, two small tiles, as an
-// uncompressed 32-bit TGA that Nexus decodes.
+// The icon is drawn here rather than shipped as a file: a bold circular arrow around a dot, white like the other
+// icons in the bar and gold under the mouse. Each pixel is sampled 4x4 for smooth edges. The result is an
+// uncompressed 32-bit TGA, which Nexus decodes.
 static std::vector<uint8_t> MakeQaIcon(bool aHover)
 {
-	const int size = 64;
+	const int   size = 64, sub = 4;
+	const float pi = 3.14159265f, centre = size * 0.5f, inner = 15.5f, outer = 24.5f;
+	const float from = -20.0f * pi / 180.0f, to = 262.0f * pi / 180.0f; // the arc, clockwise on screen
+	// arrow head at the end of the arc, pointing the way it turns
+	const float mid = (inner + outer) * 0.5f;
+	const float px = centre + mid * cosf(to), py = centre + mid * sinf(to);
+	const float tx = -sinf(to), ty = cosf(to), rx = cosf(to), ry = sinf(to);
+	const float ax = px + tx * 15.0f, ay = py + ty * 15.0f;
+	const float bx = px + rx * 11.5f, by = py + ry * 11.5f;
+	const float cx = px - rx * 11.5f, cy = py - ry * 11.5f;
+	auto side = [](float aX, float aY, float aX1, float aY1, float aX2, float aY2) { return (aX - aX2) * (aY1 - aY2) - (aX1 - aX2) * (aY - aY2); };
+
 	std::vector<uint8_t> tga(18 + size * size * 4, 0);
 	tga[2] = 2; tga[12] = (uint8_t)size; tga[14] = (uint8_t)size; tga[16] = 32; tga[17] = 0x28; // top-left origin, 8 alpha bits
-	auto put = [&](int aX, int aY, uint8_t aR, uint8_t aG, uint8_t aB, uint8_t aA)
+	const uint8_t r = 255, g = aHover ? 214 : 255, b = aHover ? 110 : 255;
+	for (int y = 0; y < size; y++)
 	{
-		if (aX < 0 || aY < 0 || aX >= size || aY >= size) { return; }
-		uint8_t* px = &tga[18 + (aY * size + aX) * 4];
-		px[0] = aB; px[1] = aG; px[2] = aR; px[3] = aA;
-	};
-	auto tile = [&](int aX, int aY, int aW, uint8_t aR, uint8_t aG, uint8_t aB)
-	{
-		for (int y = 0; y < aW; y++)
+		for (int x = 0; x < size; x++)
 		{
-			for (int x = 0; x < aW; x++)
+			int covered = 0;
+			for (int sy = 0; sy < sub; sy++)
 			{
-				bool edge = x < 3 || y < 3 || x >= aW - 3 || y >= aW - 3;
-				if (edge) { put(aX + x, aY + y, aR, aG, aB, 255); }
-				else      { put(aX + x, aY + y, 22, 24, 30, 235); }
+				for (int sx = 0; sx < sub; sx++)
+				{
+					float fx = x + (sx + 0.5f) / sub, fy = y + (sy + 0.5f) / sub;
+					float dx = fx - centre, dy = fy - centre, dist = sqrtf(dx * dx + dy * dy);
+					bool  in = dist <= 5.0f; // the dot: "now"
+					if (!in && dist >= inner && dist <= outer)
+					{
+						float angle = atan2f(dy, dx);
+						if (angle < from) { angle += 2.0f * pi; }
+						in = angle >= from && angle <= to;
+					}
+					if (!in)
+					{
+						float d1 = side(fx, fy, ax, ay, bx, by), d2 = side(fx, fy, bx, by, cx, cy), d3 = side(fx, fy, cx, cy, ax, ay);
+						in = !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+					}
+					covered += in ? 1 : 0;
+				}
 			}
-		}
-	};
-	uint8_t lift = aHover ? 40 : 0;
-	tile(4, 16, 32, 255, (uint8_t)(196 + lift / 2), (uint8_t)(70 + lift));
-	for (int i = 0; i < 7; i++) // the arrow
-	{
-		for (int t = 0; t < 3; t++)
-		{
-			put(40 + i + t, 25 + i, 255, 255, 255, 255);
-			put(40 + i + t, 39 - i, 255, 255, 255, 255);
+			uint8_t* out = &tga[18 + (y * size + x) * 4];
+			out[0] = b; out[1] = g; out[2] = r; out[3] = (uint8_t)(255 * covered / (sub * sub));
 		}
 	}
-	tile(50, 18, 12, (uint8_t)(150 + lift), (uint8_t)(190 + lift), 255);
-	tile(50, 34, 12, (uint8_t)(150 + lift), (uint8_t)(190 + lift), 255);
 	return tga;
 }
 
@@ -3541,6 +3608,8 @@ static std::string BuildDiagnosticsLocked()
 		out << "; old-format buffs " << ArcBuffCounts[feed] << ", activations " << ArcActivationCounts[feed] << ", target messages " << ArcTargetMsgs[feed]
 			<< "; event age last " << ArcAgeMs[feed] << "ms, max " << ArcAgeMaxMs[feed] << "ms\n";
 	}
+	out << "slow feed delay measured from repeated hits: " << AreaDelayMs.load() << "ms; raw clock minus time field: local " << ArcRawDelta[0].load()
+		<< ", area " << ArcRawDelta[1].load() << "\n";
 	out << "break bars: " << Settings.BarSpecies.size() << " enemy kind(s) remembered, current target species " << ArcTargetSpecies << "\n";
 	out << "key file: " << (KeySource.empty() ? "none read" : fs::path(KeySource).filename().string()) << "\n";
 	for (const std::string& review : LogReviewLines) { out << review << "\n"; }

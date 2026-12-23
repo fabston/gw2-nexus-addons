@@ -1167,13 +1167,18 @@ namespace rc
 		// press it is a passive effect or a lingering tick that happens to carry the skill's name.
 		std::vector<int> skills;
 		bool keyCounted = false;
+		// When the event happened, which on the slow feed is seconds before it arrived. A key press is matched
+		// against that moment: an event from before the press is not that press's cast.
+		const uint64_t happened = (EventAgeMs <= 5000 && aNowMs > EventAgeMs) ? aNowMs - EventAgeMs : aNowMs;
 		for (int skill : it->second)
 		{
-			PendingPress[skill] = 0; // whatever was pressed for it, it happened
 			bool needsKey = aSkillId != ID_WEAPON_SWAP && OwnKey[skill] && KeySeen[skill];
+			bool beforeKey = needsKey && LastKey[skill] && happened + 400 < LastKey[skill];
+			if (beforeKey) { continue; }
+			PendingPress[skill] = 0; // whatever was pressed for it, it happened
 			// Its key already counted this cast (the elite: key, then the hit over a second later). The event
 			// confirms it and nothing more, wherever the rotation has moved to since.
-			if (needsKey && LastAccept[skill] >= LastKey[skill] && LastKey[skill] && aNowMs - LastKey[skill] <= 2500)
+			if (needsKey && LastAccept[skill] >= LastKey[skill] && LastKey[skill] && happened <= LastKey[skill] + 2500)
 			{
 				EventConfirmed[skill] = true;
 				KeyMisses[skill]      = 0;
@@ -1183,7 +1188,7 @@ namespace rc
 				keyCounted = true;
 				continue;
 			}
-			if (needsKey && aNowMs - LastKey[skill] > 2500) { continue; }
+			if (needsKey && happened > LastKey[skill] + 2500) { continue; }
 			if (needsKey)
 			{
 				EventConfirmed[skill] = true;
@@ -1216,9 +1221,16 @@ namespace rc
 			if (skill.DetectMode == Detect::Key) { continue; }
 			if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
 			// its key already moved the rotation on for this cast; the hit that follows confirms it, nothing more
-			if (OwnKey[step->Skill] && KeySeen[step->Skill] && LastAccept[step->Skill] >= LastKey[step->Skill] && aNowMs - LastKey[step->Skill] <= 2500)
+			if (OwnKey[step->Skill] && KeySeen[step->Skill] && LastAccept[step->Skill] >= LastKey[step->Skill] && happened <= LastKey[step->Skill] + 2500)
 			{
 				return Match::Duplicate;
+			}
+			// An auto attack is what the hand does between skills. It may be the step being asked for, but it never
+			// jumps the queue past real skills: that would count them as skipped when nothing was skipped.
+			if (IsDynamic() && offset > 0)
+			{
+				auto stance = Rot->Dyn.find(D.State);
+				if (stance != Rot->Dyn.end() && stance->second.Filler == step->Skill) { break; }
 			}
 
 			LastAccept[step->Skill] = aNowMs;
