@@ -137,6 +137,8 @@ struct Settings_t
 	std::map<std::string, std::vector<int>> History;     // rotation file -> "in order" percent of the last fights
 	bool        DynOpen          = true;  // dynamic mode in open world (and anywhere that is not an instance)
 	bool        DynInstance      = true;  // dynamic mode in instances
+	int         ModeChoice       = 1;     // 0 = follow the guide's order, 1 = dynamic, 2 = by kind of map (the two above)
+	bool        TimingBar        = false; // bar under the tile to press that fills while the last skill casts
 	bool        ReportOnlyWorse  = true;  // open the fight report by itself only after a fight below the recent average
 	bool        CheckGuides      = true;  // once a day, ask the build guide's page whether it has changed
 	std::map<std::string, std::map<std::string, float>> LearnedCast; // rotation file -> skill key -> the player's pace (s)
@@ -285,7 +287,7 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "dynamic mode is back on and set per kind of map, instants stay lit until pressed, F4 and swap wait for your last skill, and your pace is remembered.";
+static const char* const kWhatsNew    = "choose on the General tab: follow the guide's order, or dynamic. Key presses now move the queue in the guide's order too, and nothing asked for goes away on a timer.";
 static std::string PrefightText;                  // shown for a few seconds as a fight starts (guarded by Mutex)
 static uint64_t    PrefightAt = 0;
 static bool        WasInCombat = false;
@@ -477,6 +479,9 @@ static void LoadSettings()
 				Settings.DynOpen     = j.value("dyn_open", Settings.DynOpen);
 				Settings.DynInstance = j.value("dyn_instance", Settings.DynInstance);
 			}
+			// which of the three the player picked; settings from before the choice existed keep their per-place ticks
+			Settings.ModeChoice      = std::clamp(j.value("mode_choice", j.value("dyn_rev", 1) >= 2 ? 2 : 1), 0, 2);
+			Settings.TimingBar       = j.value("timing_bar", Settings.TimingBar);
 			Settings.ReportOnlyWorse = j.value("report_only_worse", Settings.ReportOnlyWorse);
 			Settings.CheckGuides     = j.value("check_guides", Settings.CheckGuides);
 			if (j.contains("learned_cast") && j["learned_cast"].is_object())
@@ -637,7 +642,7 @@ static void SaveSettings()
 			for (const auto& skill : file.second) { j["slot_override"][file.first][skill.first] = skill.second; }
 		}
 		j["auto_slots"] = Settings.AutoSlots;
-		j["dynamic_mode"] = Settings.DynOpen; // older versions read this
+		j["dynamic_mode"] = Settings.ModeChoice == 1 || (Settings.ModeChoice == 2 && Settings.DynOpen); // older versions read this
 		j["prefight_opener"] = Settings.PrefightOpener;
 		j["max_health"]   = Settings.MaxHealth;
 		j["burst_pct"]    = Settings.BurstPct;
@@ -648,6 +653,8 @@ static void SaveSettings()
 		j["dyn_rev"]           = 2;
 		j["dyn_open"]          = Settings.DynOpen;
 		j["dyn_instance"]      = Settings.DynInstance;
+		j["mode_choice"]       = Settings.ModeChoice;
+		j["timing_bar"]        = Settings.TimingBar;
 		j["report_only_worse"] = Settings.ReportOnlyWorse;
 		j["check_guides"]      = Settings.CheckGuides;
 		j["learned_cast"]      = Settings.LearnedCast;
@@ -1030,6 +1037,8 @@ static const char* MapKind()
 // Dynamic mode or fixed order, by the kind of map the player is on.
 static bool WantDynamic()
 {
+	if (Settings.ModeChoice == 0) { return false; } // the guide's order, everywhere
+	if (Settings.ModeChoice == 1) { return true; }
 	return strcmp(MapKind(), "instance") == 0 ? Settings.DynInstance : Settings.DynOpen;
 }
 
@@ -1852,7 +1861,7 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		// a weapon skill key (not the auto attack) other than the one asked for, while a weapon skill was asked for
 		bool weaponKey = kSlots[i][0] == 'w' && kSlots[i][1] >= '2' && kSlots[i][1] <= '5';
 		bool askedWeapon = askedSlot.size() == 2 && askedSlot[0] == 'w' && askedSlot[1] >= '2' && askedSlot[1] <= '5';
-		if (result == rc::Match::None && weaponKey && askedWeapon && askedSlot != kSlots[i] && Engine.IsDynamic()) { WrongKeyAt = now; }
+		if (result == rc::Match::None && weaponKey && askedWeapon && askedSlot != kSlots[i]) { WrongKeyAt = now; }
 	}
 	return 1;
 }
@@ -2270,7 +2279,7 @@ static void RenderOverlay()
 
 			// How far the skill just used is into its cast: when the bar is full, the next key press counts. The queue
 			// takes one press ahead of the game at most, so this is the rhythm to press in.
-			if (col.Kind == 0 && Engine.PreviousPosition() >= 0 && Engine.LastAdvanceMs() && now >= Engine.LastAdvanceMs())
+			if (Settings.TimingBar && col.Kind == 0 && Engine.PreviousPosition() >= 0 && Engine.LastAdvanceMs() && now >= Engine.LastAdvanceMs())
 			{
 				const rc::Step* prev = Engine.StepAt((size_t)Engine.PreviousPosition());
 				float total   = prev ? Engine.CastTime(prev->Skill) * 1000.0f : 0.0f;
@@ -2386,14 +2395,14 @@ static void RenderOverlay()
 				}
 				const rc::Step* prev = Engine.PreviousPosition() >= 0 ? Engine.StepAt((size_t)Engine.PreviousPosition()) : nullptr;
 				for (int w : owed) { if (prev && (size_t)w < prev->With.size()) { wanted.push_back(prev->With[w]); } }
-				// An instant that was asked for stays lit until it is pressed, however long that takes (up to 20s, and
-				// only while it is still ready). Someone new to the build needs time to find the key; it must not go
-				// dark again after a few seconds as if it were no longer wanted.
+				// An instant that was asked for stays lit until it is pressed, however long that takes. There is no
+				// timer on it: it goes dark only when pressed (it then recharges) or when the fight is over. Someone
+				// new to the build needs time to find the key.
 				if (!Engine.Started()) { CarriedInstants.clear(); }
 				for (int skill : wanted) { CarriedInstants.emplace(skill, now); }
 				for (auto it = CarriedInstants.begin(); it != CarriedInstants.end(); )
 				{
-					bool keep = Engine.Remaining(it->first, now) <= 1.0f && now - it->second < 20000;
+					bool keep = Engine.Remaining(it->first, now) <= 1.0f;
 					if (keep && std::find(wanted.begin(), wanted.end(), it->first) == wanted.end()) { wanted.push_back(it->first); }
 					it = keep ? std::next(it) : CarriedInstants.erase(it);
 				}
@@ -2545,7 +2554,7 @@ static void RenderOverlay()
 		}
 
 		// dynamic mode switched off is easy to do by accident and changes everything: say so on the overlay
-		if (!Engine.IsDynamic() && rot->HasDynamic()) { ImGui::TextDisabled("fixed order - dynamic mode is off"); }
+		if (!Engine.IsDynamic() && rot->HasDynamic() && !Settings.Locked) { ImGui::TextDisabled("following the guide's order"); }
 		if (!Settings.Locked)
 		{
 			ImGui::TextDisabled("Drag to move - lock it in the options%s", Engine.IsDynamic() ? "  (dynamic mode)" : "");
@@ -3462,7 +3471,7 @@ static void RenderQuickMenu()
 {
 	if (ImGui::Checkbox("Show the overlay", &Settings.Enabled)) { MarkDirty(); }
 	if (ImGui::Checkbox("Lock its position", &Settings.Locked)) { MarkDirty(); }
-	ImGui::TextDisabled(WantDynamic() ? "Mode here: dynamic" : "Mode here: fixed order (General tab)");
+	ImGui::TextDisabled(WantDynamic() ? "Mode here: dynamic" : "Mode here: the guide's order");
 	ImGui::Separator();
 	if (ImGui::Selectable("Restart the rotation"))
 	{
@@ -3739,7 +3748,7 @@ static void DrawStatus()
 	light(arc, true, "ArcDPS is sending combat events", "No ArcDPS events yet this session (fight something; needs ArcDPS and 'ArcDPS Integration')");
 	light(rt, true, "RealTime API is running", "RealTime API not found (optional: downed state, cutscene pause)");
 	light(keys, false, "Skill keys were read from the game", "Skill keys not read from the game: set them on the Skill keys tab");
-	if (hasDynamic) { light(dynamic, true, "Dynamic mode is on here", "Fixed order here: dynamic mode is switched off for this kind of map (below)"); }
+	if (hasDynamic) { ImGui::TextDisabled("    Mode here: %s (set below)", dynamic ? "dynamic" : "the guide's order"); }
 	if (!guide.empty()) { light(false, true, "", guide.c_str()); }
 	light(boons, true, "Boons are being reported", "No boon report yet (normal when playing alone)");
 	ImGui::Spacing();
@@ -3834,10 +3843,20 @@ static void OptionsGeneral(bool& aChanged)
 				if (ImGui::Checkbox("Start by entering the Forge before the pull", &Settings.PrefightOpener)) { aChanged = true; ReselectRotation = true; }
 				HelpMarker("Off: a fight starts on your weapon skills.\nOn: the first tile is Enter Forge, to press before the pull with F1 and F2, as the benchmark guides open.\nEither way, if you enter the Forge first or start on a weapon, the overlay follows what you do.");
 			}
-			if (ImGui::Checkbox("Dynamic mode in open world", &Settings.DynOpen)) { aChanged = true; ReselectRotation = true; }
-			ImGui::SameLine();
-			if (ImGui::Checkbox("... in instances", &Settings.DynInstance)) { aChanged = true; ReselectRotation = true; }
-			HelpMarker("On: at every moment the overlay shows the highest-priority skill that is ready, for the weapon or Forge you\nare in. It adapts when you skip something or a skill is recharging.\nOff: it follows the guide's fixed order step by step.\nReadiness is estimated from your own casts; the game does not report cooldowns.");
+ImGui::TextUnformatted("How the overlay decides what comes next");
+			if (ImGui::RadioButton("Follow the guide's order", &Settings.ModeChoice, 0)) { aChanged = true; ReselectRotation = true; }
+			HelpMarker("The rotation exactly as the build guide writes it, step by step. A step whose skill is still recharging is passed over.\nBest for learning the build.");
+			if (ImGui::RadioButton("Dynamic: the best skill that is ready", &Settings.ModeChoice, 1)) { aChanged = true; ReselectRotation = true; }
+			HelpMarker("At every moment the highest-priority skill that is ready, for the weapon or Forge you are in.\nIt adapts when you skip something. The order can differ from the guide's.");
+			if (ImGui::RadioButton("By place", &Settings.ModeChoice, 2)) { aChanged = true; ReselectRotation = true; }
+			if (Settings.ModeChoice == 2)
+			{
+				ImGui::Indent();
+				if (ImGui::Checkbox("Dynamic in open world", &Settings.DynOpen)) { aChanged = true; ReselectRotation = true; }
+				ImGui::SameLine();
+				if (ImGui::Checkbox("Dynamic in instances", &Settings.DynInstance)) { aChanged = true; ReselectRotation = true; }
+				ImGui::Unindent();
+			}
 		}
 		else if (active) { ImGui::TextDisabled("This rotation has no priorities for dynamic mode; it follows its fixed order."); }
 	}
@@ -4059,6 +4078,8 @@ static void OptionsLook(bool& aChanged)
 	ImGui::Spacing();
 	aChanged |= ImGui::Checkbox("Instants on a strip of their own", &Settings.InstantStrip);
 	HelpMarker("Every instant of the build has a fixed spot under the row and lights up when you should press it.\nThe row itself then never jumps to make room. Off: instants sit next to their skill as before.");
+	aChanged |= ImGui::Checkbox("Cast bar under the tile to press", &Settings.TimingBar);
+	HelpMarker("Fills while the skill you just used is casting. It is not a deadline: nothing goes away when it is full.\nIt only shows when your next key press will be counted.");
 	aChanged |= ImGui::Checkbox("Large key on each tile", &Settings.BigKeys);
 	HelpMarker("The key in the middle of the tile, the icon faint behind it.");
 	aChanged |= ImGui::Checkbox("Position and size per profession", &Settings.LayoutPerProf);

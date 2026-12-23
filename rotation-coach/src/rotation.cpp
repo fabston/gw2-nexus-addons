@@ -825,6 +825,17 @@ namespace rc
 
 	// After a step was done: sequence mode works out the weapon and skips what is recharging; dynamic mode
 	// updates the stance and plans again.
+	bool Engine::IsFiller(int aSkill) const
+	{
+		if (!Rot || aSkill < 0 || (size_t)aSkill >= Rot->Skills.size()) { return false; }
+		if (IsDynamic())
+		{
+			for (const auto& state : Rot->Dyn) { if (state.second.Filler == aSkill) { return true; } }
+			return false;
+		}
+		return Rot->Skills[aSkill].Slot == "w1"; // fixed order: the auto attack chain
+	}
+
 	int Engine::PendingLead(uint64_t aNowMs) const
 	{
 		for (size_t s = 0; s < LeadAt.size(); s++)
@@ -908,7 +919,12 @@ namespace rc
 			float elapsed = (float)(pressed - LeadPrev[s]) / 1000.0f;
 			if (elapsed < base) { LearnedCd[s] = std::min(base, std::max(EffectiveCooldown((int)s) * 1.1f, elapsed + 1.0f) / CooldownScale); }
 		}
-		if (aRestoreStance && LastAdvance == pressed) { D = LeadCtx; } // nothing else has happened since: back to the stance state before it
+		if (aRestoreStance && LastAdvance == pressed)
+		{
+			// nothing else has happened since: back to where things stood before the press
+			if (IsDynamic()) { D = LeadCtx; }
+			else             { Pos = LeadPos; PrevPos = LeadPrevPos; }
+		}
 		if (IsDynamic()) { Replan(aNowMs); }
 	}
 
@@ -1322,15 +1338,10 @@ namespace rc
 
 		// A different skill has just gone off while a counted key press is still waiting for its hit: the game
 		// dropped that press. Take it back now instead of after the full wait, so the next press counts again.
-		if (IsDynamic() && !fresh.empty())
+		if (!fresh.empty())
 		{
 			bool real = false;
-			for (int skill : fresh)
-			{
-				bool filler = false;
-				for (const auto& state : Rot->Dyn) { filler |= state.second.Filler == skill; }
-				real |= !filler && Rot->Skills[skill].Set != "instant" && Rot->Skills[skill].DetectMode == Detect::Combat;
-			}
+			for (int skill : fresh) { real |= !IsFiller(skill) && Rot->Skills[skill].Set != "instant" && Rot->Skills[skill].DetectMode == Detect::Combat; }
 			for (size_t s = 0; real && s < LeadAt.size(); s++)
 			{
 				if (LeadAt[s] && !Contains(fresh, (int)s) && aNowMs >= LeadAt[s] && aNowMs - LeadAt[s] > 700) { FailLead(s, aNowMs, false); }
@@ -1469,7 +1480,6 @@ namespace rc
 
 		// The key of a weapon swap or of entering / leaving a kit: a counted press that is still waiting for its hit
 		// will not get one on the other side. Take those back first (it replans, so before any step is looked at).
-		if (IsDynamic())
 		{
 			bool moves = false;
 			for (const Skill& skill : Rot->Skills) { moves |= skill.Slot == aSlot && !skill.To.empty() && skill.DetectMode != Detect::Combat; }
@@ -1494,7 +1504,7 @@ namespace rc
 				// Weapon swap and entering a kit do nothing in game while they recharge, and there is no event to say
 				// so afterwards: a press that comes early must not move the stance. The player presses again.
 				// (a recharge that this very press started, a few lines up, does not count)
-				if (IsDynamic() && !skill.To.empty() && LastCast[step->Skill] != aNowMs && Remaining(step->Skill, aNowMs) > 0.15f) { return Match::None; }
+				if (!skill.To.empty() && LastCast[step->Skill] != aNowMs && Remaining(step->Skill, aNowMs) > 0.15f) { return Match::None; }
 				if (LastAccept[step->Skill] && aNowMs - LastAccept[step->Skill] < skill.DedupeMs) { return Match::Duplicate; }
 				LastAccept[step->Skill] = aNowMs;
 				// in dynamic mode the press must start the recharge at once, or the plan would offer the skill again
@@ -1540,10 +1550,9 @@ namespace rc
 		// Dynamic mode: the key of the weapon skill being asked for. Its hit can land well over a second later
 		// (Luminous Staff), and until then the overlay would keep asking for a skill already pressed. The stance says
 		// which skill this key is, so the queue moves on now; the hit confirms it, or ExpirePresses takes it back.
-		if (IsDynamic() && KeyLead)
+		if (KeyLead)
 		{
 			const Step* head   = StepAt(Pos);
-			auto        stance = Rot->Dyn.find(D.State);
 			bool        mashed = LeadSlot == aSlot && aNowMs >= LeadSlotAt && aNowMs - LeadSlotAt < 350;
 			// One press ahead of the game at most. The game queues a single skill, and a key pressed while two are
 			// already under way is simply dropped: counting it would move the queue past a skill that never fires.
@@ -1552,12 +1561,14 @@ namespace rc
 			{
 				mashed = LeadAt[i] && aNowMs >= LeadAt[i] && aNowMs - LeadAt[i] < 3500;
 			}
-			if (head && !mashed && stance != Rot->Dyn.end() && stance->second.Filler != head->Skill &&
+			if (head && !mashed && !IsFiller(head->Skill) && Rot->Skills[head->Skill].To.empty() &&
 				Rot->Skills[head->Skill].Slot == aSlot && Rot->Skills[head->Skill].DetectMode == Detect::Combat &&
 				!LeadAt[head->Skill] && Remaining(head->Skill, aNowMs) <= 0.3f)
 			{
 				int skill = head->Skill;
 				LeadPrev[skill]   = LastCast[skill];
+				LeadPos           = Pos;
+				LeadPrevPos       = PrevPos;
 				LeadCtx           = D;
 				LeadSlot          = aSlot;
 				LeadSlotAt        = aNowMs;

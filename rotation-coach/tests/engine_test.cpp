@@ -1244,6 +1244,39 @@ int main(int argc, char** argv)
 		CHECK(fabsf(w.CastTime(gs2) - 1.1f) < 0.001f);
 	}
 
+	// --- the guide's fixed order: key presses move it too
+	{
+		rc::Engine f;
+		f.KeyLead = true; f.CooldownScale = 1.0f;                    // DynamicWanted stays off
+		f.SetRotation(&rot);
+		CHECK(!f.IsDynamic());
+		uint64_t n = 230000000;
+		// the guide starts Greatsword 4 > 3 > 2
+		CHECK(Current(f).Key == "gs4");
+		CHECK(f.OnKey("w4", n += 500) == rc::Match::Advanced);       // 4 pressed: on to 3 at once
+		CHECK(Current(f).Key == "gs3");
+		CHECK(f.PendingLead(n) >= 0);
+		f.OnKey("w3", n += 300);                                     // 3 before the symbol has landed: one press ahead at most
+		CHECK(Current(f).Key == "gs3");
+		CHECK(f.OnCombat(9146, n += 400) == rc::Match::Duplicate);   // the symbol lands: confirms, does not move on again
+		CHECK(Current(f).Key == "gs3");
+		CHECK(f.OnKey("w3", n += 200) == rc::Match::Advanced);
+		CHECK(Current(f).Key == "gs2");
+		// a press nothing follows is taken back, and the rotation stands where it stood
+		f.OnCombat(9080, n += 500);
+		CHECK(f.OnKey("w2", n += 300) == rc::Match::Advanced);
+		CHECK(Current(f).Key != "gs2");
+		f.SettleSkips(n += 4000);
+		CHECK(Current(f).Key == "gs2");
+		// auto attacks are never counted on the key
+		rc::Engine g;
+		g.KeyLead = true;
+		g.SetRotation(&rot);
+		size_t at = g.Position();
+		g.OnKey("w1", n);
+		CHECK(g.Position() == at);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");

@@ -314,6 +314,9 @@ namespace rc
 		std::vector<uint64_t>                          LeadAt;         // KeyLead: when a weapon skill's key moved the queue on, until its hit confirms it
 		void FailLead(size_t aSkill, uint64_t aNowMs, bool aRestoreStance);
 		std::vector<float>                             LearnedCast;    // per skill: how long this player takes from it to the next step
+		size_t                                         LeadPos = 0;    // fixed order: where the rotation stood before the latest counted press
+		long long                                      LeadPrevPos = -1;
+		bool IsFiller(int aSkill) const;                               // an auto attack: never counted ahead, never jumps the queue
 		int                                            PaceSkill = -1; // the last step done, and when, to measure that
 		uint64_t                                       PaceAt = 0;
 		std::vector<uint64_t>                          LeadPrev;       // ... and when it was last cast before that
