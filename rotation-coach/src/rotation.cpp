@@ -319,6 +319,8 @@ namespace rc
 		EventConfirmed.assign(count, false);
 		PendingPress.assign(count, 0);
 		LeadAt.assign(count, 0);
+		LearnedCast.assign(count, 0.0f);
+		PaceSkill = -1;
 		LeadPrev.assign(count, 0);
 		KeyMisses.assign(count, 0);
 		for (size_t i = 0; i < count; i++)
@@ -762,7 +764,7 @@ namespace rc
 			if (Rot->Skills[skill].Charges > 1) { history[skill].push_back(t); }
 			for (int reset : Rot->Skills[skill].Resets) { last[reset] = 0; }
 			DynTransition(skill, to, ctx, t); // the stance changes when the cast starts, as it does for real casts
-			t += (uint64_t)(std::max(0.1f, Rot->Skills[skill].Cast * CastScale) * 1000.0f);
+			t += (uint64_t)(CastTime(skill) * 1000.0f);
 		}
 	}
 
@@ -822,8 +824,27 @@ namespace rc
 
 	// After a step was done: sequence mode works out the weapon and skips what is recharging; dynamic mode
 	// updates the stance and plans again.
+	float Engine::CastTime(int aSkill) const
+	{
+		if (!Rot || aSkill < 0 || (size_t)aSkill >= Rot->Skills.size()) { return 0.5f; }
+		if ((size_t)aSkill < LearnedCast.size() && LearnedCast[aSkill] > 0.0f) { return LearnedCast[aSkill]; }
+		return std::max(0.1f, Rot->Skills[aSkill].Cast * CastScale);
+	}
+
 	void Engine::AfterAdvance(const Step& aDone, uint64_t aNowMs)
 	{
+		// How long this player takes from one step to the next, per skill. A guide's cast time is the animation;
+		// what the preview needs is when the next press really comes. Gaps that are plainly waiting are left out.
+		if (PaceSkill >= 0 && (size_t)PaceSkill < LearnedCast.size() && aNowMs > PaceAt)
+		{
+			float gap     = (float)(aNowMs - PaceAt) / 1000.0f;
+			float nominal = Rot->Skills[PaceSkill].Cast * CastScale;
+			bool  usable  = nominal > 0.0f ? (gap >= nominal * 0.4f && gap <= std::max(1.2f, nominal * 2.0f)) : (gap >= 0.25f && gap <= 1.5f);
+			if (usable) { LearnedCast[PaceSkill] = LearnedCast[PaceSkill] > 0.0f ? LearnedCast[PaceSkill] * 0.7f + gap * 0.3f : gap; }
+		}
+		PaceSkill = aDone.Skill;
+		PaceAt    = aNowMs;
+
 		if (IsDynamic())
 		{
 			PrevStep = aDone;
@@ -939,6 +960,7 @@ namespace rc
 	void Engine::SmartRestart(uint64_t aNowMs, bool aFromTop)
 	{
 		if (!Rot) { return; }
+		PaceSkill = -1; // the pause between fights is not anyone's cast time
 		if (IsDynamic())
 		{
 			// A new target keeps the stance the player is in; the end of a fight goes back to the starting one.
@@ -1002,7 +1024,7 @@ namespace rc
 		if (const Step* current = StepAt(Pos))
 		{
 			usedAt[current->Skill] = 0.0f;
-			eta = std::max(0.5f, Rot->Skills[current->Skill].Cast * CastScale);
+			eta = std::max(0.3f, CastTime(current->Skill));
 		}
 		for (size_t p = Pos + 1; (int)out.size() < aCount && p <= Pos + (size_t)aCount + 16; p++)
 		{
@@ -1015,7 +1037,7 @@ namespace rc
 			if (skip) { continue; }
 			out.push_back(p);
 			usedAt[step->Skill] = eta;
-			eta += std::max(0.5f, skill.Cast * CastScale);
+			eta += std::max(0.3f, CastTime(step->Skill));
 		}
 		return out;
 	}

@@ -125,6 +125,14 @@ struct Settings_t
 	bool        ReadArcLogs      = true;  // after a fight, read the ArcDPS log file for the casts the live feed lacks
 	bool        QuickAccess      = true;  // an icon in the Nexus bar with a right-click menu
 	std::string LastVersion;               // for the one-time "what's new" note
+	bool        InstantStrip     = true;  // instants each have a fixed spot under the row and light up when wanted
+	bool        BigKeys          = false; // the key large on each tile, the icon faint behind it
+	bool        AutoBuild        = true;  // switch between builds of one elite spec by the weapon skills actually used
+	bool        ShowInOpen       = true;  // show the overlay in open world maps and cities
+	bool        ShowInInstance   = true;  // ... and in instances (fractals, raids, strikes, dungeons, story)
+	bool        LayoutPerProf    = false; // position and size remembered per profession
+	std::map<std::string, float> ScaleByProf;            // profession id -> size, when LayoutPerProf is on
+	std::map<std::string, std::vector<int>> History;     // rotation file -> "in order" percent of the last fights
 	std::string RotationFile;    // empty = pick automatically by profession / specialization
 	char        Keys[kSlotCount][32];
 };
@@ -267,7 +275,10 @@ static std::map<std::string, IconTex> Icons;
 #define RC_STR2(x) #x
 #define RC_STR(x) RC_STR2(x)
 static const char* const kVersionText = RC_STR(ADDON_VER_MAJOR) "." RC_STR(ADDON_VER_MINOR) "." RC_STR(ADDON_VER_BUILD);
-static const char* const kWhatsNew    = "in fixed order, a skill that will still be recharging at its turn is no longer shown in the preview and then dropped.";
+static const char* const kWhatsNew    = "instants have a fixed strip, a bar shows when your next press counts, recharge sweeps like the game's, and a status check on the General tab.";
+static std::atomic<uint64_t> WrongKeyAt{ 0 };     // a weapon key that was not the one asked for (red edge on the tile)
+static std::map<int, uint64_t> TileSeen;          // skill -> when its tile first showed in the preview (fade-in)
+static std::map<int, std::pair<int, uint64_t>> ForeignHits; // other build -> hits with its weapon skills, and since when
 static std::atomic<bool> TypingInOverlay{ false }; // an ImGui text field has the keyboard (set each frame)
 
 static uint64_t Now() { return GetTickCount64(); }
@@ -442,6 +453,28 @@ static void LoadSettings()
 			Settings.ReadArcLogs = j.value("read_arc_logs", Settings.ReadArcLogs);
 			Settings.QuickAccess = j.value("quick_access", Settings.QuickAccess);
 			Settings.LastVersion = j.value("last_version", std::string());
+			Settings.InstantStrip   = j.value("instant_strip", Settings.InstantStrip);
+			Settings.BigKeys        = j.value("big_keys", Settings.BigKeys);
+			Settings.AutoBuild      = j.value("auto_build", Settings.AutoBuild);
+			Settings.ShowInOpen     = j.value("show_in_open", Settings.ShowInOpen);
+			Settings.ShowInInstance = j.value("show_in_instance", Settings.ShowInInstance);
+			Settings.LayoutPerProf  = j.value("layout_per_prof", Settings.LayoutPerProf);
+			if (j.contains("scale_by_prof") && j["scale_by_prof"].is_object())
+			{
+				for (auto it = j["scale_by_prof"].begin(); it != j["scale_by_prof"].end(); ++it)
+				{
+					if (it.value().is_number()) { Settings.ScaleByProf[it.key()] = std::clamp(it.value().get<float>(), 0.5f, 3.0f); }
+				}
+			}
+			if (j.contains("history") && j["history"].is_object())
+			{
+				for (auto it = j["history"].begin(); it != j["history"].end(); ++it)
+				{
+					if (!it.value().is_array()) { continue; }
+					std::vector<int>& list = Settings.History[it.key()];
+					for (const auto& v : it.value()) { if (v.is_number_integer() && list.size() < 30) { list.push_back(std::clamp(v.get<int>(), 0, 100)); } }
+				}
+			}
 			Settings.BarSpecies.clear();
 			if (j.contains("bar_species") && j["bar_species"].is_array())
 			{
@@ -567,6 +600,14 @@ static void SaveSettings()
 		j["read_arc_logs"] = Settings.ReadArcLogs;
 		j["quick_access"] = Settings.QuickAccess;
 		j["last_version"] = Settings.LastVersion;
+		j["instant_strip"]    = Settings.InstantStrip;
+		j["big_keys"]         = Settings.BigKeys;
+		j["auto_build"]       = Settings.AutoBuild;
+		j["show_in_open"]     = Settings.ShowInOpen;
+		j["show_in_instance"] = Settings.ShowInInstance;
+		j["layout_per_prof"]  = Settings.LayoutPerProf;
+		j["scale_by_prof"]    = Settings.ScaleByProf;
+		j["history"]          = Settings.History;
 		j["bar_species"]  = Settings.BarSpecies;
 		j["learned_cd_rev"] = 4; // 4: stored without the alacrity factor, which is applied live
 		j["learned_cd"] = json::object();
@@ -1061,6 +1102,41 @@ static void FeedCombat(const char* aSource, const char* aKind, uint32_t aId, con
 {
 	std::lock_guard<std::mutex> lock(Mutex);
 	uint64_t now = Now();
+
+	// Hits with weapon skills that this build does not have, but another build for the same elite spec does: the
+	// player is on that build's weapons (spear instead of hammer). Three within eight seconds switch to it.
+	if (Settings.AutoBuild && Settings.RotationFile.empty() && !aIsBuff && strcmp(aKind, "hit") == 0 && aId && aId != rc::ID_WEAPON_SWAP &&
+		ActiveRotation >= 0 && (size_t)ActiveRotation < Rotations.size() && !Engine.IsKnownId(aId))
+	{
+		const rc::Rotation& mine = Rotations[ActiveRotation];
+		int other = -1, others = 0;
+		for (size_t r = 0; r < Rotations.size(); r++)
+		{
+			const rc::Rotation& cand = Rotations[r];
+			if ((int)r == ActiveRotation || cand.Profession != mine.Profession || cand.Specialization != mine.Specialization) { continue; }
+			bool has = false;
+			for (const rc::Skill& skill : cand.Skills)
+			{
+				bool weapon = skill.Slot.size() == 2 && skill.Slot[0] == 'w' && skill.Slot[1] >= '1' && skill.Slot[1] <= '5';
+				has |= weapon && std::find(skill.Ids.begin(), skill.Ids.end(), aId) != skill.Ids.end();
+			}
+			if (has) { other = (int)r; others++; }
+		}
+		if (others == 1)
+		{
+			std::pair<int, uint64_t>& seen = ForeignHits[other];
+			if (!seen.first || now - seen.second > 8000) { seen = { 0, now }; }
+			if (++seen.first >= 3)
+			{
+				ForeignHits.clear();
+				Settings.SpecChoice[std::to_string(mine.Profession) + ":" + std::to_string(mine.Specialization)] = Rotations[other].File;
+				SettingsDirty    = true;
+				SettingsDirtyAt  = now;
+				ReselectRotation = true;
+				PendingAlert     = "Rotation Coach: switched to " + Rotations[other].DisplayName() + " (you are using its weapons).";
+			}
+		}
+	}
 
 	if (ActiveRotation >= 0 && (size_t)ActiveRotation < Rotations.size() && aId && aId != rc::ID_WEAPON_SWAP)
 	{
@@ -1689,8 +1765,18 @@ static UINT OnWndProc(HWND, UINT uMsg, WPARAM wParam, LPARAM lParam)
 		if (expected >= 0) { PendingKeySkill = expected; PendingKeyAt = now; }
 
 		if (!Settings.KeyAdvance) { continue; }
+		// before the press is handled: which key was being asked for
+		std::string askedSlot;
+		if (const rc::Rotation* rot = Engine.GetRotation())
+		{
+			if (const rc::Step* head = Engine.StepAt(Engine.Position())) { askedSlot = rot->Skills[head->Skill].Slot; }
+		}
 		rc::Match result = Engine.OnKey(kSlots[i], now);
 		if (result != rc::Match::None) { PushLog("key", "press", 0, kSlotLabels[i], result); }
+		// a weapon skill key (not the auto attack) other than the one asked for, while a weapon skill was asked for
+		bool weaponKey = kSlots[i][0] == 'w' && kSlots[i][1] >= '2' && kSlots[i][1] <= '5';
+		bool askedWeapon = askedSlot.size() == 2 && askedSlot[0] == 'w' && askedSlot[1] >= '2' && askedSlot[1] <= '5';
+		if (result == rc::Match::None && weaponKey && askedWeapon && askedSlot != kSlots[i] && Engine.IsDynamic()) { WrongKeyAt = now; }
 	}
 	return 1;
 }
@@ -1763,6 +1849,15 @@ static ImFont* TextFont(float aSize)
 	return ImGui::GetFont();
 }
 
+// The overlay's size: one value, or one per profession when the layout is kept per profession.
+static float& ScaleRef()
+{
+	if (!Settings.LayoutPerProf) { return Settings.Scale; }
+	auto found = Settings.ScaleByProf.find(std::to_string(LastProf));
+	if (found == Settings.ScaleByProf.end()) { found = Settings.ScaleByProf.emplace(std::to_string(LastProf), Settings.Scale).first; }
+	return found->second;
+}
+
 static void OutlinedText(ImDrawList* aDl, float aSize, ImVec2 aPos, ImU32 aCol, const char* aText, float aAlpha)
 {
 	ImFont* font   = TextFont(aSize);
@@ -1783,6 +1878,8 @@ struct IconStyle
 	bool  Optional  = false;
 	bool  Done      = false;
 	float Cooldown  = 0.0f; // estimated seconds left; > 0 draws a countdown
+	float CooldownTotal = 0.0f; // the whole recharge, for the clock sweep; 0 = unknown, darken the whole tile
+	ImU32 BorderCol = 0;    // 0 = the weapon set's colour
 	const std::string* SwapFrom = nullptr; // weapon swap tile: the sets it goes from and to
 	const std::string* SwapTo   = nullptr;
 };
@@ -1826,7 +1923,8 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 	else if (tex)
 	{
 		// trim the dark frame that is baked into GW2 skill icons
-		aDl->AddImageRounded((ImTextureID)tex->Resource, aPos, max, ImVec2(0.07f, 0.07f), ImVec2(0.93f, 0.93f), tint, rounding);
+		ImU32 iconTint = Settings.BigKeys && aStyle.ShowKey ? IM_COL32(255, 255, 255, (int)(110 * alpha)) : tint; // faint behind a large key
+		aDl->AddImageRounded((ImTextureID)tex->Resource, aPos, max, ImVec2(0.07f, 0.07f), ImVec2(0.93f, 0.93f), iconTint, rounding);
 	}
 	else
 	{
@@ -1838,18 +1936,20 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 					 SetColor(aSkill.Set, alpha), label.c_str());
 	}
 
-	aDl->AddRect(aPos, max, SetColor(aStyle.SwapTo ? *aStyle.SwapTo : aSkill.Set, alpha), rounding, ImDrawCornerFlags_All, aStyle.Border);
+	aDl->AddRect(aPos, max, aStyle.BorderCol ? aStyle.BorderCol : SetColor(aStyle.SwapTo ? *aStyle.SwapTo : aSkill.Set, alpha), rounding, ImDrawCornerFlags_All, aStyle.Border);
 
 	if (aStyle.ShowKey && Settings.ShowKeys)
 	{
 		const char* key = KeyLabelForSlot(aSkill.Slot);
 		if (key && key[0])
 		{
-			float  fontSize = std::max(11.0f, aSize * 0.34f);
+			float  fontSize = std::max(11.0f, aSize * (Settings.BigKeys ? 0.62f : 0.34f));
 			ImVec2 size     = TextFont(fontSize)->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, key);
 			float  room     = aSize * 0.86f; // long labels such as "Mouse5" shrink to stay inside the icon
-			if (size.x > room) { fontSize = std::max(8.0f, fontSize * room / size.x); }
-			OutlinedText(aDl, fontSize, ImVec2(aPos.x + aSize * 0.08f, aPos.y + aSize * 0.03f), tint, key, alpha);
+			if (size.x > room) { fontSize = std::max(8.0f, fontSize * room / size.x); size = TextFont(fontSize)->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, key); }
+			ImVec2 at = Settings.BigKeys ? ImVec2(aPos.x + (aSize - size.x) * 0.5f, aPos.y + (aSize - size.y) * 0.5f) // the key is the tile
+										 : ImVec2(aPos.x + aSize * 0.08f, aPos.y + aSize * 0.03f);
+			OutlinedText(aDl, fontSize, at, tint, key, alpha);
 		}
 	}
 
@@ -1866,8 +1966,30 @@ static void DrawSkill(ImDrawList* aDl, const rc::Skill& aSkill, ImVec2 aPos, flo
 		snprintf(text, sizeof(text), "%.0f", ceilf(aStyle.Cooldown));
 		float  fontSize = std::max(11.0f, aSize * 0.42f);
 		ImVec2 size     = TextFont(fontSize)->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
-		aDl->AddRectFilled(aPos, max, IM_COL32(0, 0, 0, (int)(150 * aStyle.Alpha)), rounding);
-		OutlinedText(aDl, fontSize, ImVec2(aPos.x + (aSize - size.x) * 0.5f, aPos.y + (aSize - size.y) * 0.5f),
+		ImU32 dark = IM_COL32(0, 0, 0, (int)(150 * aStyle.Alpha));
+		float part = aStyle.CooldownTotal > 0.0f ? std::clamp(aStyle.Cooldown / aStyle.CooldownTotal, 0.0f, 1.0f) : 1.0f;
+		if (part >= 0.995f) { aDl->AddRectFilled(aPos, max, dark, rounding); }
+		else
+		{
+			// The game's own look: the dark part is what is left of the recharge and shrinks clockwise from the top.
+			// Drawn as fans of at most a quarter turn each (a filled path has to be convex), clipped to the tile.
+			const float pi = 3.14159265f;
+			ImVec2 centre(aPos.x + aSize * 0.5f, aPos.y + aSize * 0.5f);
+			float  from = -pi * 0.5f + (1.0f - part) * 2.0f * pi, to = pi * 1.5f;
+			aDl->PushClipRect(aPos, max, true);
+			for (float a = from; a < to - 0.001f; )
+			{
+				float b = std::min(to, a + pi * 0.5f);
+				aDl->PathLineTo(centre);
+				aDl->PathArcTo(centre, aSize, a, b, 8);
+				aDl->PathFillConvex(dark);
+				a = b;
+			}
+			aDl->PopClipRect();
+		}
+		if (Settings.BigKeys && aStyle.ShowKey) { fontSize *= 0.55f; size = TextFont(fontSize)->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text); } // the key keeps the middle
+		OutlinedText(aDl, fontSize, Settings.BigKeys && aStyle.ShowKey ? ImVec2(max.x - size.x - aSize * 0.06f, max.y - size.y - aSize * 0.02f)
+																		 : ImVec2(aPos.x + (aSize - size.x) * 0.5f, aPos.y + (aSize - size.y) * 0.5f),
 					 IM_COL32(255, 255, 255, (int)(235 * aStyle.Alpha)), text, aStyle.Alpha);
 	}
 
@@ -1886,7 +2008,7 @@ static void RenderOverlay()
 	const rc::Rotation* rot = Engine.GetRotation();
 	if (!rot) { return; }
 
-	const float scale = Settings.Scale * (NexusLink && NexusLink->Scaling > 0.1f ? NexusLink->Scaling : 1.0f);
+	const float scale = ScaleRef() * (NexusLink && NexusLink->Scaling > 0.1f ? NexusLink->Scaling : 1.0f);
 	const float big   = 64.0f * scale;
 	const float small = 44.0f * scale;
 	const float inst  = 30.0f * scale;
@@ -1903,7 +2025,11 @@ static void RenderOverlay()
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, Settings.Locked ? 0.0f : 1.0f);
 	ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(gap, gap));
 
-	if (ImGui::Begin("Rotation Coach##overlay", nullptr, flags))
+	// one saved position, or one per profession
+	char windowName[64];
+	if (Settings.LayoutPerProf) { snprintf(windowName, sizeof(windowName), "Rotation Coach##overlay_p%u", (unsigned)LastProf); }
+	else                        { snprintf(windowName, sizeof(windowName), "Rotation Coach##overlay"); }
+	if (ImGui::Begin(windowName, nullptr, flags))
 	{
 		ImDrawList* dl     = ImGui::GetWindowDrawList();
 		ImVec2      origin = ImGui::GetCursorScreenPos();
@@ -1919,7 +2045,7 @@ static void RenderOverlay()
 			float icon      = aKind == 0 ? big : small;
 			float instSize  = aKind == 0 ? inst : inst * 0.72f;
 			float withWidth = step->With.empty() ? 0.0f : step->With.size() * instSize + (step->With.size() - 1) * gap * 0.5f;
-			if (Settings.InstantsInline) { withWidth = 0.0f; } // drawn in the row itself, after the skill
+			if (Settings.InstantsInline || Settings.InstantStrip) { withWidth = 0.0f; } // drawn in the row itself, or on the strip
 			columns.push_back(Column{ aPos, step, icon, std::max(icon, withWidth), aKind, 0 });
 		};
 		// Instants belong to the skill they are pressed during. Casting that skill moves the rotation on, but its
@@ -1936,7 +2062,8 @@ static void RenderOverlay()
 		auto isOwed = [&](const Column& aCol, size_t aWith) { return aCol.Kind < 0 && std::find(owed.begin(), owed.end(), (int)aWith) != owed.end(); };
 
 		// the dimmed tile on the left is the step the player really just did; there is none right after a restart
-		if ((Settings.ShowPrevious || !owed.empty()) && Engine.PreviousPosition() >= 0) { addColumn((size_t)Engine.PreviousPosition(), -1); }
+		bool owedInRow = !owed.empty() && !Settings.InstantStrip; // with the strip, owed instants light up there instead
+		if ((Settings.ShowPrevious || owedInRow) && Engine.PreviousPosition() >= 0) { addColumn((size_t)Engine.PreviousPosition(), -1); }
 		addColumn(pos, 0);
 		// only steps that will really come up: one whose skill is still recharging at its turn is not shown
 		{
@@ -1989,7 +2116,18 @@ static void RenderOverlay()
 			style.Border   = col.Kind == 0 ? 3.0f * scale : 1.5f * scale;
 			// Only the skill to press now shows a recharge countdown. A later tile is planned for when it is back,
 			// and a number on it reads as "this is wrong".
-			if (col.Kind == 0) { style.Cooldown = Engine.Remaining(col.Step->Skill, now); }
+			if (col.Kind == 0)
+			{
+				style.Cooldown      = Engine.Remaining(col.Step->Skill, now);
+				style.CooldownTotal = Engine.EffectiveCooldown(col.Step->Skill);
+			}
+			// a tile that has just joined the preview fades in instead of popping up
+			if (col.Kind == 1)
+			{
+				auto seen = TileSeen.emplace(col.Step->Skill, now).first;
+				ahead *= std::clamp((float)(now - seen->second) / 160.0f, 0.15f, 1.0f);
+				style.Alpha = ahead;
+			}
 
 			if (col.Kind >= 0 && !slid) { x += slide; slid = true; }
 			if (col.Kind == 1)
@@ -2001,13 +2139,25 @@ static void RenderOverlay()
 				dl->AddPolyline(points, 3, IM_COL32(255, 255, 255, (int)(210 * ahead)), false, 2.0f * scale);
 				x += chevron;
 			}
-			if (col.Kind < 0 && !owed.empty()) { style.Alpha = 0.60f; style.Done = true; } // cast, with instants still to press
+			if (col.Kind < 0 && owedInRow) { style.Alpha = 0.60f; style.Done = true; } // cast, with instants still to press
 
 			if (col.Kind == 0)
 			{
 				// short pulse whenever the rotation moves forward
 				uint64_t since = now - Engine.LastAdvanceMs();
-				if (Engine.LastAdvanceMs() && since < 300) { style.Border += (1.0f - since / 300.0f) * 4.0f * scale; }
+				if (Engine.LastAdvanceMs() && since < 300)
+				{
+					// right: a green flash on the border as the queue moves
+					style.Border   += (1.0f - since / 300.0f) * 4.0f * scale;
+					style.BorderCol = IM_COL32(110, 255, 130, 255);
+				}
+				uint64_t wrong = WrongKeyAt.load();
+				if (wrong && now >= wrong && now - wrong < 350)
+				{
+					// wrong: a weapon key that is not this one
+					style.Border    = (3.0f + (1.0f - (now - wrong) / 350.0f) * 4.0f) * scale;
+					style.BorderCol = IM_COL32(255, 70, 60, 255);
+				}
 			}
 
 			ImVec2 iconPos(x + (col.Width - col.Icon) * 0.5f, origin.y + (big - col.Icon) * 0.5f);
@@ -2040,7 +2190,23 @@ static void RenderOverlay()
 				labelRow = std::max(labelRow, size.y);
 			}
 
-			if (!col.Step->With.empty() && Settings.InstantsInline)
+			// How far the skill just used is into its cast: when the bar is full, the next key press counts. The queue
+			// takes one press ahead of the game at most, so this is the rhythm to press in.
+			if (col.Kind == 0 && Engine.PreviousPosition() >= 0 && Engine.LastAdvanceMs() && now >= Engine.LastAdvanceMs())
+			{
+				const rc::Step* prev = Engine.StepAt((size_t)Engine.PreviousPosition());
+				float total   = prev ? Engine.CastTime(prev->Skill) * 1000.0f : 0.0f;
+				float elapsed = (float)(now - Engine.LastAdvanceMs());
+				if (prev && rot->Skills[prev->Skill].To.empty() && total > 250.0f && elapsed < total)
+				{
+					float h = std::max(3.0f, 4.0f * scale), y0 = iconPos.y + col.Icon + 2.0f * scale;
+					dl->AddRectFilled(ImVec2(iconPos.x, y0), ImVec2(iconPos.x + col.Icon, y0 + h), IM_COL32(0, 0, 0, 170), h * 0.5f);
+					dl->AddRectFilled(ImVec2(iconPos.x, y0), ImVec2(iconPos.x + col.Icon * (elapsed / total), y0 + h), IM_COL32(255, 255, 255, 220), h * 0.5f);
+					labelRow = std::max(labelRow, h + 2.0f * scale);
+				}
+			}
+
+			if (!col.Step->With.empty() && Settings.InstantsInline && !Settings.InstantStrip)
 			{
 				// "2 + Effulgent Stance + F1 + F2": the instants follow their skill in the same row, joined by a plus
 				float   tile     = (col.Kind == 0 || (col.Kind < 0 && !owed.empty())) ? small : small * 0.86f;
@@ -2073,7 +2239,7 @@ static void RenderOverlay()
 				}
 				x = wx - col.Width; // the shared "next column" step below adds the width back
 			}
-			else if (!col.Step->With.empty())
+			else if (!col.Step->With.empty() && !Settings.InstantStrip)
 			{
 				anyWith = true;
 				float instSize  = col.Kind == 0 ? inst : inst * 0.72f;
@@ -2098,6 +2264,68 @@ static void RenderOverlay()
 		float width  = std::max(x - slide - gap - origin.x, big); // the slide does not resize the window
 		float below  = std::max(anyWith ? inst : 0.0f, labelRow);
 		float height = big + (below > 0.0f ? gap * 0.7f + below : 0.0f);
+
+		// forget fade-in times of tiles that have left the preview
+		for (auto it = TileSeen.begin(); it != TileSeen.end(); )
+		{
+			bool shown = false;
+			for (const Column& col : columns) { shown |= col.Kind == 1 && col.Step->Skill == it->first; }
+			it = shown ? std::next(it) : TileSeen.erase(it);
+		}
+
+		// The strip: every instant of the build has a fixed spot here and lights up when it is to be pressed, with
+		// the skill being asked for or still owed from the one just cast. The row above never has to make room.
+		if (Settings.InstantStrip)
+		{
+			static const rc::Rotation* stripFor = nullptr;
+			static std::vector<int>    strip;
+			if (stripFor != rot)
+			{
+				stripFor = rot;
+				strip.clear();
+				auto add = [&](int aSkill) { if (aSkill >= 0 && std::find(strip.begin(), strip.end(), aSkill) == strip.end()) { strip.push_back(aSkill); } };
+				for (const rc::Step& step : rot->Opener) { for (int w : step.With) { add(w); } }
+				for (const rc::Step& step : rot->Loop)   { for (int w : step.With) { add(w); } }
+				for (const auto& state : rot->Dyn)
+				{
+					for (const rc::DynEntry& entry : state.second.Priority)
+					{
+						for (int w : entry.With)      { add(w); }
+						for (int w : entry.WithFirst) { add(w); }
+					}
+				}
+				for (int w : rot->DynWeave) { add(w); }
+				auto order = [&](int aSkill) { for (int i = 0; i < kSlotCount; i++) { if (rot->Skills[aSkill].Slot == kSlots[i]) { return i; } } return kSlotCount; };
+				std::stable_sort(strip.begin(), strip.end(), [&](int a, int b) { return order(a) < order(b); });
+			}
+			if (!strip.empty())
+			{
+				std::vector<int> wanted;
+				const rc::Step* head = Engine.StepAt(pos);
+				for (size_t w = 0; head && w < head->With.size(); w++)
+				{
+					if (!Engine.IsWithDone(pos, w) && Engine.Remaining(head->With[w], now) <= 1.0f) { wanted.push_back(head->With[w]); }
+				}
+				const rc::Step* prev = Engine.PreviousPosition() >= 0 ? Engine.StepAt((size_t)Engine.PreviousPosition()) : nullptr;
+				for (int w : owed) { if (prev && (size_t)w < prev->With.size()) { wanted.push_back(prev->With[w]); } }
+
+				float tile = inst * 1.15f, sx = origin.x, sy = origin.y + height + gap * 0.7f;
+				for (int skill : strip)
+				{
+					bool lit = std::find(wanted.begin(), wanted.end(), skill) != wanted.end();
+					IconStyle sstyle;
+					sstyle.Alpha         = lit ? 1.0f : 0.30f;
+					sstyle.Border        = lit ? (2.0f + 2.0f * (0.5f + 0.5f * sinf((float)(now % 100000) / 110.0f))) * scale : 1.0f * scale;
+					sstyle.Cooldown      = Engine.Remaining(skill, now);
+					sstyle.CooldownTotal = Engine.EffectiveCooldown(skill);
+					if (lit) { sstyle.BorderCol = IM_COL32(255, 214, 110, 255); }
+					DrawSkill(dl, rot->Skills[skill], ImVec2(sx, sy), tile, sstyle);
+					sx += tile + gap * 0.6f;
+				}
+				width  = std::max(width, sx - gap * 0.6f - origin.x);
+				height += gap * 0.7f + tile;
+			}
+		}
 		ImGui::Dummy(ImVec2(width, height));
 
 		const rc::Step* current = Engine.StepAt(pos);
@@ -2109,7 +2337,7 @@ static void RenderOverlay()
 		{
 			const rc::Skill& skill = rot->Skills[current->Skill];
 			const char*      key   = KeyLabelForSlot(skill.Slot);
-			if (!owed.empty())
+			if (owedInRow)
 			{
 				const rc::Step* prev = Engine.StepAt((size_t)Engine.PreviousPosition());
 				std::string     list;
@@ -2217,6 +2445,8 @@ static void RenderOverlay()
 			ImGui::GetForegroundDrawList()->AddRect(wmin, wmax, IM_COL32(255, 60, 50, (int)(255 * pulse)), 4.0f * scale, ImDrawCornerFlags_All, 4.0f * scale);
 		}
 
+		// dynamic mode switched off is easy to do by accident and changes everything: say so on the overlay
+		if (!Engine.IsDynamic() && rot->HasDynamic()) { ImGui::TextDisabled("fixed order - dynamic mode is off"); }
 		if (!Settings.Locked)
 		{
 			ImGui::TextDisabled("Drag to move - lock it in the options%s", Engine.IsDynamic() ? "  (dynamic mode)" : "");
@@ -2413,6 +2643,22 @@ static void BuildReportLocked(const rc::FightStats& aStats)
 
 	snprintf(line, sizeof(line), "In order: %d of %d (%d%%)", aStats.InOrder, aStats.Steps, aStats.InOrder * 100 / aStats.Steps);
 	ReportLines.push_back(line);
+
+	{
+		// how the last fights went, newest last
+		std::vector<int>& history = Settings.History[rot->File];
+		history.push_back(aStats.InOrder * 100 / aStats.Steps);
+		if (history.size() > 30) { history.erase(history.begin()); }
+		if (history.size() >= 3)
+		{
+			size_t count = std::min<size_t>(history.size(), 10);
+			int sum = 0, top = 0;
+			for (size_t i = history.size() - count; i < history.size(); i++) { sum += history[i]; top = std::max(top, history[i]); }
+			snprintf(line, sizeof(line), "Last %zu fights: %d%% in order on average, best %d%%", count, sum / (int)count, top);
+			ReportLines.push_back(line);
+		}
+		MarkDirty();
+	}
 
 	int& best = Settings.BestStreaks[rot->File];
 	bool record = aStats.BestStreak > best;
@@ -2651,6 +2897,15 @@ static void RenderReportWindow()
 		{
 			if (i == 0) { ImGui::TextDisabled("%s", ReportLines[i].c_str()); ImGui::Separator(); }
 			else        { ImGui::TextUnformatted(ReportLines[i].c_str()); }
+		}
+		// the trend: "in order" percent of the last fights with this build
+		const rc::Rotation* rot = Engine.GetRotation();
+		auto history = rot ? Settings.History.find(rot->File) : Settings.History.end();
+		if (history != Settings.History.end() && history->second.size() >= 3)
+		{
+			std::vector<float> values(history->second.begin(), history->second.end());
+			ImGui::Spacing();
+			ImGui::PlotLines("##trend", values.data(), (int)values.size(), 0, "in order, last fights", 0.0f, 100.0f, ImVec2(260.0f, 56.0f));
 		}
 	}
 	ImGui::End();
@@ -3194,6 +3449,11 @@ static void AddonRender()
 	if (!Settings.Enabled || !NexusLink || !NexusLink->IsGameplay) { return; }
 	if (MumbleLink && MumbleLink->Context.IsMapOpen) { return; }
 	if (Settings.HideOutOfCombat && Settings.Locked && !InCombat && now - LastCombatMs > 3000) { return; }
+	{
+		// only where the player wants it; while unlocked it always shows, so it can be placed
+		std::string kind = MapKind();
+		if (Settings.Locked && ((kind == "open" && !Settings.ShowInOpen) || (kind == "instance" && !Settings.ShowInInstance))) { return; }
+	}
 
 	const rc::Rotation* rot = Engine.GetRotation();
 	if (!rot) { return; }
@@ -3228,13 +3488,54 @@ static void OpenWebPage(const std::string& aUrl)
 	ShellExecuteA(nullptr, "open", aUrl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
 }
 
+// Green or red lights for everything the overlay depends on, so nothing is silently off.
+static void DrawStatus()
+{
+	bool arc, rt, keys, dynamic, hasDynamic, boons, build;
+	{
+		std::lock_guard<std::mutex> lock(Mutex);
+		const rc::Rotation* rot = Engine.GetRotation();
+		arc        = ArcEventsSeen > 0;
+		rt         = RtData && RtData->GameBuild;
+		keys       = !KeySource.empty();
+		hasDynamic = rot && rot->HasDynamic();
+		dynamic    = Engine.IsDynamic();
+		boons      = BoonSeenAt != 0;
+		build      = rot != nullptr;
+	}
+	auto light = [](bool aOk, bool aWarnOnly, const char* aGood, const char* aBad)
+	{
+		ImVec4 col = aOk ? ImVec4(0.45f, 1.0f, 0.5f, 1.0f) : aWarnOnly ? ImVec4(1.0f, 0.8f, 0.35f, 1.0f) : ImVec4(1.0f, 0.4f, 0.35f, 1.0f);
+		ImGui::TextColored(col, aOk ? "OK " : aWarnOnly ? " ? " : "OFF");
+		ImGui::SameLine();
+		ImGui::TextUnformatted(aOk ? aGood : aBad);
+	};
+	ImGui::TextDisabled("Status");
+	light(build, false, "A build is loaded for this character", "No build for this character's profession and elite spec");
+	light(arc, true, "ArcDPS is sending combat events", "No ArcDPS events yet this session (fight something; needs ArcDPS and 'ArcDPS Integration')");
+	light(rt, true, "RealTime API is running", "RealTime API not found (optional: downed state, cutscene pause)");
+	light(keys, false, "Skill keys were read from the game", "Skill keys not read from the game: set them on the Skill keys tab");
+	if (hasDynamic) { light(dynamic, false, "Dynamic mode is on", "Dynamic mode is OFF: the overlay follows the guide's fixed order"); }
+	light(boons, true, "Boons are being reported", "No boon report yet (normal when playing alone)");
+	ImGui::Spacing();
+	ImGui::Separator();
+	ImGui::Spacing();
+}
+
 static void OptionsGeneral(bool& aChanged)
 {
+	DrawStatus();
 	aChanged |= ImGui::Checkbox("Show the overlay", &Settings.Enabled);
 	aChanged |= ImGui::Checkbox("Lock position", &Settings.Locked);
 	HelpMarker("Unlocked: drag the overlay to move it.\nLocked: it stays put and clicks pass through to the game.");
 	aChanged |= ImGui::Checkbox("Hide when out of combat", &Settings.HideOutOfCombat);
 	HelpMarker("Only applies while the position is locked, so you can still place the overlay.");
+	aChanged |= ImGui::Checkbox("Show in open world and cities", &Settings.ShowInOpen);
+	ImGui::SameLine();
+	aChanged |= ImGui::Checkbox("Show in instances", &Settings.ShowInInstance);
+	HelpMarker("Instances are fractals, raids, strikes, dungeons and story. Applies while the position is locked.");
+	aChanged |= ImGui::Checkbox("Switch build by the weapons I use", &Settings.AutoBuild);
+	HelpMarker("When an elite spec has more than one build (hammer or spear), three hits with the other build's weapon skills switch to it.\nOnly while the rotation is picked automatically.");
 
 	ImGui::Spacing();
 	ImGui::Separator();
@@ -3515,13 +3816,19 @@ static void OptionsSmart(bool& aChanged)
 static void OptionsLook(bool& aChanged)
 {
 	ImGui::PushItemWidth(220.0f);
-	aChanged |= ImGui::SliderFloat("Size", &Settings.Scale, 0.5f, 3.0f, "%.2f");
+	aChanged |= ImGui::SliderFloat("Size", &ScaleRef(), 0.5f, 3.0f, "%.2f");
 	aChanged |= ImGui::SliderInt("Steps shown ahead", &Settings.Upcoming, 0, 10);
 	if (ImGui::IsItemHovered()) { ImGui::SetTooltip("The tiles after the one to press now. In dynamic mode they keep their order:\nwhat is shown as next is what comes next, unless that skill can no longer be used."); }
 	aChanged |= ImGui::SliderFloat("Background darkness", &Settings.BackgroundAlpha, 0.0f, 1.0f, "%.2f");
 	ImGui::PopItemWidth();
 	ImGui::Spacing();
-	aChanged |= ImGui::Checkbox("Instants in the same row as their skill", &Settings.InstantsInline);
+	aChanged |= ImGui::Checkbox("Instants on a strip of their own", &Settings.InstantStrip);
+	HelpMarker("Every instant of the build has a fixed spot under the row and lights up when you should press it.\nThe row itself then never jumps to make room. Off: instants sit next to their skill as before.");
+	aChanged |= ImGui::Checkbox("Large key on each tile", &Settings.BigKeys);
+	HelpMarker("The key in the middle of the tile, the icon faint behind it.");
+	aChanged |= ImGui::Checkbox("Position and size per profession", &Settings.LayoutPerProf);
+	HelpMarker("Each profession remembers where its overlay sits and how big it is. Turning this on starts each one at the default spot.");
+	if (!Settings.InstantStrip) { aChanged |= ImGui::Checkbox("Instants in the same row as their skill", &Settings.InstantsInline); }
 	HelpMarker("On: reads like the guide, \"2 + Effulgent Stance + F1 + F2\".\nOff: instants sit in a second row of small icons under the skill they belong to.");
 	aChanged |= ImGui::Checkbox("Key labels on the icons", &Settings.ShowKeys);
 	aChanged |= ImGui::Checkbox("Skill name and tip under the icons", &Settings.ShowText);

@@ -56,6 +56,19 @@ It only displays information. It never presses keys or sends input to the game.
 - **Nexus bar icon:** click to show or hide the overlay; right-click for lock, dynamic mode, restart, the full rotation
   and the last report (Look tab to turn it off).
 - **Skill keys are re-read** when the game's bind file changes, without reloading the addon.
+- **Instants strip** (Look tab, on by default): every instant of the build has a fixed spot under the row and lights up
+  when it is to be pressed, so the row itself never jumps to make room.
+- **Timing bar** under the tile to press: it fills while the skill you just used is casting. When it is full, your next
+  key press counts.
+- **Recharge sweep** like the game's own skill bar, and an optional **large key** on each tile (Look tab).
+- **Build by weapon:** where an elite spec has two builds (hammer or spear), three hits with the other build's weapon
+  skills switch to it (General tab).
+- **Your pace:** the preview learns how long you take from each skill to the next and plans with that.
+- **Where it shows:** open world and cities, instances, or both (General tab); position and size can be kept per
+  profession (Look tab).
+- **Status** at the top of the General tab: green or red for build, ArcDPS, RealTime API, keys, dynamic mode and boons.
+  The overlay itself says "fixed order" when dynamic mode is off.
+- **Trend:** the fight report shows your in-order percentage over the last fights.
 - **In a full group inside an instance** (fractals, raids, strikes), alacrity is assumed until boons are read from the game.
 - **Health:** the game does not report your health to addons. The addon watches the hits you take and warns on heavy damage
   in a few seconds. With the RealTime API addon installed and your full health entered (Smart help tab), it also keeps a

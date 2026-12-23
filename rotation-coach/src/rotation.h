@@ -243,7 +243,8 @@ namespace rc
 
 		// Step at aPosition (absolute, opener first then the loop repeating). nullptr past the end.
 		const Step* StepAt(size_t aPosition) const;
-		std::vector<size_t> Preview(int aCount, uint64_t aNowMs) const; // positions of the next steps that will really come up
+		std::vector<size_t> Preview(int aCount, uint64_t aNowMs) const;
+		float CastTime(int aSkill) const; // seconds until the next skill usually follows this one: the player's own pace once seen, else the listed cast time // positions of the next steps that will really come up
 		size_t Position() const { return Pos; }
 		// Position of the step the player actually did last, or -1 right after a restart.
 		long long PreviousPosition() const { return PrevPos; }
@@ -306,6 +307,9 @@ namespace rc
 		std::vector<uint64_t>                          PendingPress;   // a press still waiting for that report
 		std::vector<uint64_t>                          LeadAt;         // KeyLead: when a weapon skill's key moved the queue on, until its hit confirms it
 		void FailLead(size_t aSkill, uint64_t aNowMs, bool aRestoreStance);
+		std::vector<float>                             LearnedCast;    // per skill: how long this player takes from it to the next step
+		int                                            PaceSkill = -1; // the last step done, and when, to measure that
+		uint64_t                                       PaceAt = 0;
 		std::vector<uint64_t>                          LeadPrev;       // ... and when it was last cast before that
 		DynCtx                                         LeadCtx;        // ... and the stance state before the latest such press
 		std::string                                    LeadSlot;       // the latest such press, to ignore a key held down or mashed

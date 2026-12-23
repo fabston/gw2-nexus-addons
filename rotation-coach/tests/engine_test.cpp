@@ -1165,6 +1165,30 @@ int main(int argc, char** argv)
 		for (size_t p : f.Preview(6, n)) { CHECK(f.StepAt(p) != nullptr && p > last); last = p; }
 	}
 
+	// --- the player's own pace replaces the listed cast time once it has been seen
+	{
+		rc::Engine e2;
+		e2.DynamicWanted = true; e2.CooldownScale = 1.0f; e2.CastScale = 1.0f;
+		e2.SetRotation(&rot);
+		int gs4 = -1;
+		for (size_t i = 0; i < rot.Skills.size(); i++) { if (rot.Skills[i].Key == "gs4") { gs4 = (int)i; } }
+		float listed = e2.CastTime(gs4);
+		CHECK(listed > 0.0f);
+		uint64_t n = 200000000;
+		e2.SmartRestart(n, true);
+		e2.OnCombat(9146, n += 400);                                 // Symbol of Resolution
+		e2.OnCombat(9081, n += 900);                                 // Whirling Wrath 0.9s later: that is this player's pace
+		CHECK(fabsf(e2.CastTime(gs4) - 0.9f) < 0.01f);
+		// a long wait is not a cast time
+		rc::Engine e3;
+		e3.DynamicWanted = true; e3.CooldownScale = 1.0f; e3.CastScale = 1.0f;
+		e3.SetRotation(&rot);
+		e3.SmartRestart(n, true);
+		e3.OnCombat(9146, n += 400);
+		e3.OnCombat(9081, n += 6000);
+		CHECK(e3.CastTime(gs4) == listed);
+	}
+
 	// --- display names for sets
 	CHECK(rot.SetName("gs") == "Greatsword");
 	CHECK(rot.SetName("forge") == "Radiant Forge");
